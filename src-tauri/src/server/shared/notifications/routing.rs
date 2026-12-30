@@ -1704,6 +1704,31 @@ pub async fn sweep_orphaned_asks(pool: &sqlx::SqlitePool, before_ms: i64) -> Vec
     swept
 }
 
+/// Close the in-terminal asks from before `before_ms`: a daemon's terminals end
+/// with it, so nothing can answer or resolve them any more.
+pub async fn close_terminal_asks_before(
+    pool: &sqlx::SqlitePool,
+    before_ms: i64,
+) -> Result<u64, String> {
+    let now = now_ms();
+    let closed = sqlx::query(
+        "UPDATE shell_notifications SET resolved_at = ?, read_at = COALESCE(read_at, ?) \
+         WHERE kind = 'permission' AND resolved_at IS NULL AND updated_at < ? \
+           AND dedupe_key LIKE 'permission:terminal:%'",
+    )
+    .bind(now)
+    .bind(now)
+    .bind(before_ms)
+    .execute(pool)
+    .await
+    .map_err(|e| format!("terminal asks: {e}"))?
+    .rows_affected();
+    if closed > 0 {
+        super::publish(ChangeReason::Read, None);
+    }
+    Ok(closed)
+}
+
 /// How old an in-terminal ask must be before [`resolve_dead_terminal_asks`]
 /// may close it: a terminal that has only just been spawned can raise an ask
 /// before the caller's list of live terminals includes it.

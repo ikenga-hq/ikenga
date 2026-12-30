@@ -436,6 +436,11 @@ pub struct ServeArgs {
     /// Internal, with `--principal-child`: the uid the child must be running as.
     #[arg(long, hide = true, requires = "principal_child")]
     pub expected_uid: Option<u32>,
+
+    /// Internal, with `--principal-child`: the account's access has ended;
+    /// only show its shared projects to the people they are shared with.
+    #[arg(long, hide = true, requires = "principal_child")]
+    pub read_only: bool,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -603,6 +608,7 @@ async fn async_main(cli: CliArgs) -> anyhow::Result<()> {
         insecure_cookie: args.insecure_cookie,
         principal_child: args.principal_child,
         expected_uid: args.expected_uid,
+        read_only: args.read_only,
         bootstrap_admin,
         public_url: args.public_url,
         max_accounts: args.max_accounts,

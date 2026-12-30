@@ -430,9 +430,11 @@ pub fn create_spec(args: &Value, now: i64) -> Result<CreateSpec, AccessError> {
     })
 }
 
-/// A listed link's `state` (§7): `revoked`, `expired`, `locked`, else `live`.
+/// A listed link's `state` (§7): `revoked`, `expired`, `paused` (its owner's
+/// access ended, `access::people`), `locked`, else `live`.
 pub fn link_state(
     revoked_at: Option<i64>,
+    paused_at: Option<i64>,
     expires_at: Option<i64>,
     locked_until: Option<i64>,
     now: i64,
@@ -441,6 +443,8 @@ pub fn link_state(
         "revoked"
     } else if expires_at.is_some_and(|e| e <= now) {
         "expired"
+    } else if paused_at.is_some() {
+        "paused"
     } else if locked_until.is_some_and(|l| l > now) {
         "locked"
     } else {
@@ -475,7 +479,8 @@ async fn live_count(
 ) -> Result<i64, AccessError> {
     sqlx::query_scalar(
         "SELECT COUNT(*) FROM file_links WHERE owner_principal_id = ? \
-           AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)",
+           AND revoked_at IS NULL AND paused_at IS NULL \
+           AND (expires_at IS NULL OR expires_at > ?)",
     )
     .bind(owner)
     .bind(now)
@@ -652,7 +657,7 @@ pub async fn create(
 
 /// The columns a listing reads. Never the token hash or the passcode hash.
 const LIST_COLS: &str = "l.link_id, l.owner_principal_id, l.name, l.path, l.preview_kind, \
-    l.created_at, l.expires_at, l.revoked_at, l.revoked_reason, \
+    l.created_at, l.expires_at, l.revoked_at, l.revoked_reason, l.paused_at, \
     (l.passcode_phc IS NOT NULL) AS has_passcode, l.passcode_locked_until, l.open_count, \
     l.download_count, l.first_opened_at, l.last_opened_at";
 
@@ -676,7 +681,7 @@ fn row_json(r: &SqliteRow, now: i64) -> Value {
         "downloadCount": r.get::<i64, _>("download_count"),
         "firstOpenedAt": r.get::<Option<i64>, _>("first_opened_at"),
         "lastOpenedAt": r.get::<Option<i64>, _>("last_opened_at"),
-        "state": link_state(revoked_at, expires_at, locked_until, now),
+        "state": link_state(revoked_at, r.get("paused_at"), expires_at, locked_until, now),
     })
 }
 
@@ -899,6 +904,37 @@ pub async fn admin_revoke(
         "file links revoked by an administrator"
     );
     Ok(json!({ "revoked": targets.len() }))
+}
+
+/// Every link of `owner`, also the paused ones, ends for good: the files
+/// behind them are given up (`access::kept_files`).
+#[cfg(target_os = "linux")]
+pub(super) async fn end_all_of(
+    store: &AccessStore,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    ctx: &AccessCtx,
+    owner: PrincipalId,
+    now: i64,
+) -> Result<(), AccessError> {
+    let owner = owner.to_string();
+    let links: Vec<(String, String)> = sqlx::query_as(
+        "UPDATE file_links SET revoked_at = ?, revoked_by = ?, revoked_reason = 'admin' \
+         WHERE owner_principal_id = ? AND revoked_at IS NULL RETURNING link_id, name",
+    )
+    .bind(now)
+    .bind(ctx.principal_id.to_string())
+    .bind(&owner)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AccessError::internal)?;
+    for (id, name) in &links {
+        store
+            .chain()
+            .append(tx, &revoked_event(ctx, &owner, id, name, "admin"))
+            .await
+            .map_err(audit_err)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

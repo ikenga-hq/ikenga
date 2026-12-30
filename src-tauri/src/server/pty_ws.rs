@@ -336,6 +336,8 @@ async fn handle_pty_socket(
                     env: std::collections::HashMap::new(),
                     rows: 24,
                     cols: 80,
+                    gateway: None,
+                    github: None,
                 })
                 .await
             {

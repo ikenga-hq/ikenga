@@ -9,6 +9,7 @@ use sqlx::Row;
 
 use super::LiveState;
 use crate::db::PaDb;
+use crate::server::shared::ai_account::Account;
 use crate::server::shared::chi_exec::now_iso;
 
 /// A session as `session_get` / `session_list` and the socket's `hello`
@@ -28,6 +29,13 @@ pub struct SessionRow {
     pub started_at: Option<String>,
     pub last_seen_at: Option<String>,
     pub archived_at: Option<i64>,
+    /// Which account the engine that has it now goes on with. `None`: nothing to
+    /// choose here.
+    pub account: Option<Account>,
+    /// Who else had it on a shared key, and goes on with that. Not stored: the
+    /// log says it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shares: Vec<String>,
     /// The engine's own id for the conversation. Not sent to devices: it is
     /// what a second process would resume with.
     #[serde(skip)]
@@ -37,7 +45,8 @@ pub struct SessionRow {
 }
 
 const COLUMNS: &str = "run_id, engine_id, external_id, title, cwd, project_id, model, mode, \
-                       live_state, error, started_at, last_seen_at, archived_at, log_epoch";
+                       live_state, error, started_at, last_seen_at, archived_at, log_epoch, \
+                       account";
 
 fn from_row(r: &sqlx::sqlite::SqliteRow) -> SessionRow {
     SessionRow {
@@ -58,6 +67,10 @@ fn from_row(r: &sqlx::sqlite::SqliteRow) -> SessionRow {
         started_at: r.get("started_at"),
         last_seen_at: r.get("last_seen_at"),
         archived_at: r.get("archived_at"),
+        account: r
+            .get::<Option<String>, _>("account")
+            .and_then(|a| Account::parse(&a)),
+        shares: Vec::new(),
         external_id: r.get("external_id"),
         log_epoch: r.get("log_epoch"),
     }
@@ -69,8 +82,9 @@ pub async fn insert(db: &PaDb, row: &SessionRow, output_path: &str) -> Result<()
     sqlx::query(
         "INSERT INTO chi_cache (run_id, engine_id, brief, cwd, model, mode, status, output_path, \
              output_truncated, owner, started_at, last_seen_at, \
-             session_mode, live_state, title, project_id, log_epoch, external_id) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'conversation', ?, ?, 'live', ?, ?, ?, ?, ?)",
+             session_mode, live_state, title, project_id, log_epoch, external_id, \
+             account) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'conversation', ?, ?, 'live', ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.id)
     .bind(&row.engine_id)
@@ -87,6 +101,7 @@ pub async fn insert(db: &PaDb, row: &SessionRow, output_path: &str) -> Result<()
     .bind(&row.project_id)
     .bind(&row.log_epoch)
     .bind(&row.external_id)
+    .bind(row.account.map(Account::as_str))
     .execute(&pool)
     .await
     .map_err(|e| format!("session insert: {e}"))?;
@@ -167,10 +182,11 @@ pub(super) const DELETED: &str = "deleted-claude-sessions";
 const DELETED_MARGIN_MS: i64 = 5_000;
 
 /// Note that the conversation Claude calls `external_id` was deleted here,
-/// `now`. Claude's own transcript stays, and has its name in it: whoever
-/// lists those leaves this one out ([`DeletedClaude`]). Only the id and the
-/// time are kept, for the owner alone to read. Its engine must have stopped.
-pub fn note_deleted(cache_dir: &Path, external_id: &str, now: i64) -> std::io::Result<()> {
+/// `now`, or goes on with another engine. Claude's own transcript stays, and
+/// has its name in it: whoever lists those leaves this one out
+/// ([`DeletedClaude`]). Only the id and the time are kept, for the owner alone
+/// to read. Its engine must have stopped.
+pub fn note_hidden(cache_dir: &Path, external_id: &str, now: i64) -> std::io::Result<()> {
     use std::io::Write;
     let mut opts = std::fs::OpenOptions::new();
     opts.append(true).create(true);
@@ -184,10 +200,15 @@ pub fn note_deleted(cache_dir: &Path, external_id: &str, now: i64) -> std::io::R
         .write_all(line.as_bytes())
 }
 
-/// Claude's ids of conversations that were deleted here, and when (ms).
+/// Claude's ids of conversations that were deleted here or left to another
+/// engine, and when (ms).
 pub struct DeletedClaude(HashMap<String, i64>);
 
 impl DeletedClaude {
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+
     pub fn read(cache_dir: &Path) -> Self {
         let text = std::fs::read_to_string(cache_dir.join(DELETED)).unwrap_or_default();
         let mut ids = HashMap::new();
@@ -255,12 +276,13 @@ pub async fn engine_pid(db: &PaDb, id: &str) -> Result<Option<u32>, String> {
 pub async fn update(db: &PaDb, row: &SessionRow) -> Result<(), String> {
     let pool = db.ensure_pool().await?;
     sqlx::query(
-        "UPDATE chi_cache SET external_id = ?, title = ?, brief = ?, model = ?, mode = ?, \
+        "UPDATE chi_cache SET engine_id = ?, external_id = ?, title = ?, brief = ?, model = ?, mode = ?, \
              live_state = ?, status = ?, error = ?, archived_at = ?, log_epoch = ?, \
-             last_seen_at = ?, \
+             last_seen_at = ?, account = ?, \
              ended_at = CASE WHEN ? THEN NULL ELSE ? END \
          WHERE run_id = ? AND session_mode = 'live'",
     )
+    .bind(&row.engine_id)
     .bind(&row.external_id)
     .bind(&row.title)
     .bind(&row.title)
@@ -272,6 +294,7 @@ pub async fn update(db: &PaDb, row: &SessionRow) -> Result<(), String> {
     .bind(row.archived_at)
     .bind(&row.log_epoch)
     .bind(&row.last_seen_at)
+    .bind(row.account.map(Account::as_str))
     .bind(row.state.is_busy())
     .bind(&row.last_seen_at)
     .bind(&row.id)

@@ -1,7 +1,14 @@
 // Starting a conversation: create it, upload what was attached, and send the
 // first message, so the person lands in one that is already running.
-import { projectGetActive, projectList, sessionCreate, sessionDelete } from '@/lib/tauri-cmd';
+import {
+	type AiAccount,
+	projectGetActive,
+	projectList,
+	sessionCreate,
+	sessionDelete,
+} from '@/lib/tauri-cmd';
 import { ChatWebSocketClient } from '@/lib/transport/chat-client';
+import { type ClaudeStart, claudeStartOf, hostMode } from '@/lib/settings/claude-start';
 import { readSettingsFile } from '@/lib/settings/client';
 
 /** `code` as in docs/chat/spec.md §6.2; the message is for the person. */
@@ -61,13 +68,24 @@ export function sendFirst(
 	});
 }
 
-export async function conversationsOn(): Promise<boolean> {
+export interface StartSettings {
+	/** Conversations are turned on. */
+	on: boolean;
+	/** What one with Claude starts with, the mode by the host's name for it. */
+	claude: Pick<ClaudeStart, 'model'> & { mode: string };
+}
+
+export async function startSettings(): Promise<StartSettings> {
+	const say = (on: boolean, start: ClaudeStart): StartSettings => ({
+		on,
+		claude: { model: start.model, mode: hostMode(start.conversationMode) },
+	});
 	try {
 		const { personal } = await readSettingsFile({ scope: 'personal', projectId: null });
-		return personal.workspace?.conversations === true;
+		return say(personal.workspace?.conversations === true, claudeStartOf(personal.engines));
 	} catch {
-		// Can't tell from here: creating one says so.
-		return true;
+		// Can't tell from here: creating one says so. It asks first.
+		return say(true, claudeStartOf(undefined));
 	}
 }
 
@@ -90,6 +108,8 @@ export interface StartOptions {
 	cwd: string | null;
 	model: string | null;
 	mode: string;
+	/** `null`: not asked, so the person's default. */
+	account: AiAccount | null;
 }
 
 export async function create(o: StartOptions): Promise<string> {
@@ -99,6 +119,7 @@ export async function create(o: StartOptions): Promise<string> {
 		...(o.projectId ? { projectId: o.projectId } : {}),
 		...(o.cwd ? { cwd: o.cwd } : {}),
 		...(o.model ? { model: o.model } : {}),
+		...(o.account ? { account: o.account } : {}),
 	});
 	return session.id;
 }

@@ -49,8 +49,6 @@ vi.mock('@/lib/shell/files-store', () => {
 		expandedRoot: null,
 		setExpandedRoot: vi.fn(),
 		expanded: new Set(),
-		queries: {},
-		setQuery: vi.fn(),
 		toggleRoot: vi.fn(),
 		showHidden: false,
 		showIgnored: false,
@@ -137,14 +135,14 @@ describe('WP-04 Explorer DoD and Invariants', () => {
 			</QueryClientProvider>
 		);
 
-		expect(screen.getByRole('button', { name: /Files/ })).toBeTruthy();
-		expect(screen.getByRole('button', { name: /Artifacts/ })).toBeTruthy();
-		expect(screen.getByRole('button', { name: /Sessions/ })).toBeTruthy();
-		expect(screen.getByRole('button', { name: /Ngwa · project/ })).toBeTruthy();
-		expect(screen.getByRole('button', { name: /Automations/ })).toBeTruthy();
-		expect(screen.getByRole('button', { name: /To-dos/ })).toBeTruthy();
-		expect(screen.getByRole('button', { name: /Scratchpads/ })).toBeTruthy();
-		expect(screen.getByRole('button', { name: /Views/ })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /^Files/ })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /^Artifacts/ })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /^Sessions/ })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /^Equipment/ })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /^Automations/ })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /^To-dos/ })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /^Scratchpads/ })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /^Views/ })).toBeTruthy();
 	});
 
 	it('`only` pins the Explorer to one section, open even when collapsed in the store (D-01 Chi/Ngwa)', () => {
@@ -154,11 +152,11 @@ describe('WP-04 Explorer DoD and Invariants', () => {
 			</QueryClientProvider>
 		);
 
-		const header = screen.getByRole('button', { name: /Ngwa · project/ });
+		const header = screen.getByRole('button', { name: /^Equipment/ });
 		expect(header.getAttribute('aria-expanded')).toBe('true');
 		expect(screen.queryByRole('button', { name: /^Files/ })).toBeNull();
 		expect(screen.queryByRole('button', { name: /Sessions/ })).toBeNull();
-		expect(screen.getByRole('region', { name: 'Ngwa · project section' })).toBeTruthy();
+		expect(screen.getByRole('region', { name: 'Equipment section' })).toBeTruthy();
 	});
 
 	it('DoD 2: badges show only when non-zero (§6A.8)', () => {
@@ -167,7 +165,6 @@ describe('WP-04 Explorer DoD and Invariants', () => {
 			id: 'test-zero',
 			title: 'Test Zero',
 			icon: builtInSections[0].icon,
-			defaultOrder: 0,
 			render: () => <div>Body</div>,
 			count: () => 0,
 		};
@@ -175,7 +172,6 @@ describe('WP-04 Explorer DoD and Invariants', () => {
 			id: 'test-count',
 			title: 'Test NonZero',
 			icon: builtInSections[0].icon,
-			defaultOrder: 1,
 			render: () => <div>Body</div>,
 			count: () => 5,
 		};
@@ -216,7 +212,7 @@ describe('WP-04 Explorer DoD and Invariants', () => {
 			</QueryClientProvider>
 		);
 
-		const filesHeader = screen.getByRole('button', { name: /Files/ });
+		const filesHeader = screen.getByRole('button', { name: /^Files/ });
 
 		// Alt-click on Files header (exclusive mode)
 		fireEvent.click(filesHeader, { altKey: true });
@@ -314,8 +310,8 @@ describe('WP-04 Explorer DoD and Invariants', () => {
 				{sessDef!.render({ projectId: 'royalti-co' })}
 			</QueryClientProvider>
 		);
-		expect(getByTextSess('No sessions in this project')).toBeTruthy();
-		expect(getByTextSess('Start a session')).toBeTruthy();
+		expect(getByTextSess('Agents you start in this project appear here.')).toBeTruthy();
+		expect(getByTextSess('New session')).toBeTruthy();
 
 		// Test Automations empty state
 		const autoDef = builtInSections.find((s) => s.id === 'automations');
@@ -346,8 +342,8 @@ describe('WP-04 Explorer DoD and Invariants', () => {
 			</SectionFrame>
 		);
 
-		const headerButton = screen.getByRole('button', { name: /Artifacts/ });
-		expect(headerButton.className).toContain('min-h-[28px]');
+		const headerButton = screen.getByRole('button', { name: /^Artifacts/ });
+		expect(headerButton.className).toContain('min-h-[32px]');
 		expect(headerButton.className).toContain('focus-visible:ring-2');
 		expect(headerButton.getAttribute('aria-expanded')).toBe('true');
 	});
@@ -364,6 +360,14 @@ describe('WP-04 Explorer DoD and Invariants', () => {
 			'todos',
 			'scratchpads',
 			'views',
+		]);
+	});
+
+	it('has no project switcher of its own: that is the title row’s', () => {
+		render(<ExplorerHeader />);
+		expect(screen.getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual([
+			'Sections',
+			'Collapse all sections',
 		]);
 	});
 

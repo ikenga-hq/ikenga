@@ -46,7 +46,7 @@ use crate::executor::{PipedOpts, Principal, PrincipalId, SpawnSpec, StdioMode};
 use crate::secrets::principal_store::{WrapKey, WRAP_KEY_ENV};
 use crate::server::auth::BoxFuture;
 use crate::server::operator::secrets_kek::{KekOwner, SecretsKek};
-use crate::server::operator::OperatorRoot;
+use crate::server::operator::{accounts, OperatorRoot};
 
 /// OD-13's default.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -87,6 +87,9 @@ pub trait ChildProcess: Send {
 
 pub struct LaunchedChild {
     pub addr: SocketAddr,
+    /// It was started for an account whose access has ended, to show its
+    /// shared projects (`access::people`).
+    pub read_only: bool,
     pub process: Box<dyn ChildProcess>,
 }
 
@@ -102,6 +105,7 @@ pub trait ChildLauncher: Send + Sync {
 
 struct Live {
     endpoint: ChildEndpoint,
+    read_only: bool,
     process: Box<dyn ChildProcess>,
 }
 
@@ -172,6 +176,7 @@ impl Children {
         };
         *live = Some(Live {
             endpoint: endpoint.clone(),
+            read_only: launched.read_only,
             process: launched.process,
         });
         Ok(endpoint)
@@ -203,6 +208,21 @@ impl Children {
             }
             None => false,
         }
+    }
+
+    /// [`stop`](Self::stop), then `after`, with no new child of theirs until
+    /// that is done.
+    pub async fn stop_then<T>(
+        &self,
+        id: PrincipalId,
+        after: impl std::future::Future<Output = T>,
+    ) -> T {
+        let slot = self.slot(id);
+        let mut live = slot.lock().await;
+        if let Some(l) = live.take() {
+            l.process.shutdown(STOP_GRACE).await;
+        }
+        after.await
     }
 
     /// Stop every child (broker shutdown), draining them concurrently.
@@ -257,6 +277,12 @@ impl Children {
 
     /// Principals with a live (not exited) child.
     pub async fn running(&self) -> Vec<PrincipalId> {
+        let all = self.running_kinds().await;
+        all.into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// [`running`](Self::running), each with whether its child is read only.
+    pub async fn running_kinds(&self) -> Vec<(PrincipalId, bool)> {
         let mut out = Vec::new();
         for (id, slot) in self.all_slots() {
             let mut live = slot.lock().await;
@@ -266,8 +292,8 @@ impl Children {
             };
             if exited {
                 *live = None;
-            } else {
-                out.push(id);
+            } else if let Some(l) = live.as_ref() {
+                out.push((id, l.read_only));
             }
         }
         out
@@ -336,11 +362,49 @@ pub struct T1Launcher {
     /// `IKENGA_ACCOUNT_SECRETS_DIR` on the broker, never a child's or an
     /// account's to set. [`t1_account_env::DEFAULT_DIR`] when unset.
     pub account_secrets_dir: PathBuf,
+    /// Told which of those each child started with: names only.
+    pub started: Arc<StartKeys>,
+}
+
+/// The names of the account keys each running child started with, for the
+/// Access page and the key log (`server::access_part`).
+#[derive(Default)]
+pub struct StartKeys(Mutex<HashMap<PrincipalId, (t1_account_env::Names, bool)>>);
+
+impl StartKeys {
+    pub fn note(&self, id: PrincipalId, names: t1_account_env::Names) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, (names, false));
+    }
+
+    pub fn of(&self, id: PrincipalId) -> Option<t1_account_env::Names> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+            .map(|(names, _)| names.clone())
+    }
+
+    /// The starts since this was last asked.
+    pub fn take_new(&self) -> Vec<(PrincipalId, Vec<String>)> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter_mut()
+            .filter(|(_, (_, taken))| !*taken)
+            .map(|(id, (names, taken))| {
+                *taken = true;
+                (*id, names.names.clone())
+            })
+            .collect()
+    }
 }
 
 impl T1Launcher {
     /// The child's argv (after the program).
-    pub fn args(&self, principal: &Principal) -> Vec<OsString> {
+    pub fn args(&self, principal: &Principal, read_only: bool) -> Vec<OsString> {
         let mut args: Vec<OsString> = vec![
             "--executor-tier".into(),
             "t1".into(),
@@ -356,6 +420,9 @@ impl T1Launcher {
             "--idle-timeout".into(),
             self.idle_timeout.as_secs().max(1).to_string().into(),
         ];
+        if read_only {
+            args.push("--read-only".into());
+        }
         if let Some(pkgs) = &self.pkgs_dir {
             args.push("--pkgs-dir".into());
             args.push(pkgs.clone().into_os_string());
@@ -389,22 +456,51 @@ impl T1Launcher {
     /// but one existed before (`secrets_kek::KekLost`: restore it from
     /// backup; a new one is never minted over existing stores).
     ///
-    /// `accounts.db` (whose `operator_meta` records KEK creation) is opened
-    /// here, per launch, on its own connection: the launcher holds no pool,
+    /// `accounts.db`'s `operator_meta` records KEK creation.
+    async fn secrets_key(
+        &self,
+        principal: &Principal,
+        accounts_db: &mut SqliteConnection,
+    ) -> anyhow::Result<WrapKey> {
+        let kek = SecretsKek::load_or_create(&self.root, KekOwner::Root, accounts_db)
+            .await
+            .map_err(|e| anyhow::anyhow!("operator secrets KEK unusable: {e}"))?;
+        Ok(kek.wrap_key_for(principal.id))
+    }
+
+    /// Opened per launch, on its own connection: the launcher holds no pool,
     /// and a launch is rare next to the work it starts.
-    async fn secrets_key(&self, principal: &Principal) -> anyhow::Result<WrapKey> {
-        let mut meta = SqliteConnection::connect_with(
+    async fn accounts_db(&self) -> anyhow::Result<SqliteConnection> {
+        SqliteConnection::connect_with(
             &SqliteConnectOptions::new()
                 .filename(self.root.accounts_db())
                 .create_if_missing(false)
                 .busy_timeout(Duration::from_secs(5)),
         )
         .await
-        .map_err(|e| anyhow::anyhow!("operator secrets KEK: opening accounts.db: {e}"))?;
-        let kek = SecretsKek::load_or_create(&self.root, KekOwner::Root, &mut meta).await;
-        let _ = meta.close().await;
-        let kek = kek.map_err(|e| anyhow::anyhow!("operator secrets KEK unusable: {e}"))?;
-        Ok(kek.wrap_key_for(principal.id))
+        .map_err(|e| anyhow::anyhow!("opening accounts.db: {e}"))
+    }
+
+    /// The child's own variables, and whether it is read only. That is read
+    /// here, from the account itself: however a launch came about, one for an
+    /// account that is off gets no secret of theirs and can start nothing.
+    #[allow(clippy::type_complexity)]
+    async fn kind_of(
+        &self,
+        principal: &Principal,
+        token: &str,
+    ) -> anyhow::Result<(bool, Vec<(OsString, OsString)>)> {
+        let mut db = self.accounts_db().await?;
+        let account = accounts::by_id(&mut db, principal.id).await?;
+        let on = account.is_some_and(|a| !a.is_disabled());
+        let env = if on {
+            let key = self.secrets_key(principal, &mut db).await;
+            key.map(|key| Self::host_env(token, &key))
+        } else {
+            Ok(vec![("IKENGA_AUTH_TOKEN".into(), token.into())])
+        };
+        let _ = db.close().await;
+        Ok((!on, env?))
     }
 }
 
@@ -416,8 +512,9 @@ impl ChildLauncher for T1Launcher {
     ) -> BoxFuture<'a, anyhow::Result<LaunchedChild>> {
         Box::pin(async move {
             let data = self.root.principal_data(principal.id);
+            let (read_only, host_env) = self.kind_of(principal, token).await?;
             let mut spec = SpawnSpec::new(&self.exe);
-            spec.args(self.args(principal))
+            spec.args(self.args(principal, read_only))
                 .current_dir(&principal.home)
                 .principal(Some(principal.clone()));
             if let Some(level) = std::env::var_os("RUST_LOG") {
@@ -435,30 +532,34 @@ impl ChildLauncher for T1Launcher {
                 // directly; the broker stops them itself.
                 new_process_group: true,
             };
-            let secrets_key = self.secrets_key(principal).await?;
             // The account's own granted secrets, from its root-owned file. A
             // small bounded read, off the runtime threads like any file I/O.
-            let account_env = {
+            let (account_env, account_keys) = if read_only {
+                Default::default()
+            } else {
                 let (dir, p) = (self.account_secrets_dir.clone(), principal.clone());
                 tokio::task::spawn_blocking(move || t1_account_env::for_principal(&dir, &p))
                     .await
                     .map_err(|e| anyhow::anyhow!("reading the account's secrets file: {e}"))?
             };
-            let child = self.executor.spawn_piped_with_envs(
-                spec,
-                opts,
-                &Self::host_env(token, &secrets_key),
-                &account_env,
-            )?;
+            let child = self
+                .executor
+                .spawn_piped_with_envs(spec, opts, &host_env, &account_env)?;
             let pid = child
                 .id()
                 .ok_or_else(|| anyhow::anyhow!("the principal child exited at once"))?;
             let mut process = TokioChild(child);
             match wait_for_port(&data, pid, principal.uid, &mut process, READY_TIMEOUT).await {
-                Ok(addr) => Ok(LaunchedChild {
-                    addr,
-                    process: Box::new(process),
-                }),
+                Ok(addr) => {
+                    if !read_only {
+                        self.started.note(principal.id, account_keys);
+                    }
+                    Ok(LaunchedChild {
+                        addr,
+                        read_only,
+                        process: Box::new(process),
+                    })
+                }
                 Err(e) => {
                     process.kill_and_reap(KILL_WAIT).await;
                     Err(e)
@@ -610,6 +711,7 @@ pub(crate) mod tests {
                 *self.last_exited.lock().unwrap() = Some(p.exited.clone());
                 Ok(LaunchedChild {
                     addr: SocketAddr::from(([127, 0, 0, 1], 40_000 + n as u16)),
+                    read_only: false,
                     process: Box::new(p),
                 })
             })
@@ -759,9 +861,10 @@ pub(crate) mod tests {
             pkgs_dir: Some("/opt/ikenga/pkgs".into()),
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             account_secrets_dir: t1_account_env::DEFAULT_DIR.into(),
+            started: Default::default(),
         };
         let args: Vec<String> = launcher
-            .args(&p)
+            .args(&p, false)
             .into_iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();

@@ -71,6 +71,7 @@ use serde::Serialize;
 use tokio::fs;
 use tracing::{info, warn};
 
+use super::shared::win_path::leads_away;
 use super::AppState;
 use crate::pkg::manifest::Package;
 use crate::pkg_html::{inject_base_href, inline_subresources};
@@ -703,6 +704,10 @@ fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
         }
+    }
+    // `root` is where the folder really is. A link in it to another computer isn't asked.
+    if leads_away(&out, root) {
+        return None;
     }
     let canonical = out.canonicalize().ok()?;
     if !canonical.starts_with(root) {

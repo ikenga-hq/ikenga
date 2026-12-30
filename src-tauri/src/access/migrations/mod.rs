@@ -71,7 +71,72 @@ pub const STEPS: &[Step] = &[
         name: "0004_file_links",
         body: Body::Sql(include_str!("0004_file_links.sql")),
     },
+    // Spending: costs, limits and requests to go past one.
+    Step {
+        version: 5,
+        name: "0005_spending",
+        body: Body::Sql(include_str!("0005_spending.sql")),
+    },
+    // People whose access the owner ended (`access::people`).
+    Step {
+        version: 6,
+        name: "0006_ended_access",
+        body: Body::Sql(include_str!("0006_ended_access.sql")),
+    },
+    // One Claude key for everyone.
+    Step {
+        version: 7,
+        name: "0007_shared_ai_key",
+        body: Body::Sql(include_str!("0007_shared_ai_key.sql")),
+    },
+    // The Access page on a server: agents and names of keys, as last seen.
+    Step {
+        version: 8,
+        name: "0008_agent_lists",
+        body: Body::Sql(include_str!("0008_agent_lists.sql")),
+    },
+    // What is left to do once somebody's access has ended (`access::leaving`).
+    Step {
+        version: 9,
+        name: "0009_leaving",
+        body: Body::Sql(include_str!("0009_leaving.sql")),
+    },
+    // Their projects, and who has them now (`access::handover`).
+    Step {
+        version: 10,
+        name: "0010_handovers",
+        body: Body::Sql(include_str!("0010_handovers.sql")),
+    },
+    // GitHub's key, who may use it and what waits (`access::services`).
+    Step {
+        version: 11,
+        name: "0011_services",
+        body: Body::Sql(include_str!("0011_services.sql")),
+    },
+    // One key for each AI service, where there was one for Claude.
+    Step {
+        version: 12,
+        name: "0012_more_shared_keys",
+        body: Body::Sql(include_str!("0012_more_shared_keys.sql")),
+    },
+    // Agents whose access was stopped (`access::agents`).
+    Step {
+        version: 13,
+        name: "0013_stopped_agents",
+        body: Body::Sql(include_str!("0013_stopped_agents.sql")),
+    },
+    // The files of somebody whose access ended (`access::kept_files`).
+    Step {
+        version: 14,
+        name: "0014_kept_files",
+        body: Body::Sql(include_str!("0014_kept_files.sql")),
+    },
 ];
+
+/// Every store has these in order. The ones after may arrive in any order:
+/// they were made side by side, and each stands on its own, but for 12, which
+/// changes what 7 made.
+const IN_ORDER: i64 = 5;
 
 pub fn latest() -> i64 {
     STEPS.last().map(|s| s.version).unwrap_or(0)
@@ -91,6 +156,7 @@ pub const CREATE_BOOKKEEPING: &str = "CREATE TABLE IF NOT EXISTS _operator_migra
 pub enum SetState {
     Fresh,
     Current,
+    /// Everything up to this one is there, and at least one step isn't.
     Behind(i64),
     /// A newer binary migrated it: nothing here may write it.
     Ahead(i64),
@@ -139,30 +205,44 @@ pub async fn state(conn: &mut SqliteConnection) -> Result<SetState, sqlx::Error>
     if rows.is_empty() {
         return Ok(SetState::Fresh);
     }
-    for (i, r) in rows.iter().enumerate() {
-        let version: i64 = r.get(0);
-        let name: String = r.get(1);
-        if version != i as i64 + 1 {
-            return Ok(SetState::Inconsistent(format!(
-                "expected version {} at position {i}, found {version}",
-                i + 1
-            )));
+    let rows: Vec<(i64, String)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+    Ok(compare(STEPS, &rows))
+}
+
+/// `rows`: what a store has, by rising version.
+fn compare(steps: &[Step], rows: &[(i64, String)]) -> SetState {
+    let mut there = Vec::with_capacity(rows.len());
+    for (i, (version, name)) in rows.iter().enumerate() {
+        let version = *version;
+        let next = i as i64 + 1;
+        if next <= IN_ORDER && version != next {
+            return SetState::Inconsistent(format!(
+                "expected version {next} at position {i}, found {version}"
+            ));
         }
-        if let Some(step) = STEPS.get(i) {
-            if step.name != name {
-                return Ok(SetState::Inconsistent(format!(
+        match steps.iter().find(|s| s.version == version) {
+            Some(step) if step.name != name.as_str() => {
+                return SetState::Inconsistent(format!(
                     "version {version} is recorded as `{name}`, this binary calls it `{}`",
                     step.name
-                )));
+                ));
             }
+            Some(_) => there.push(version),
+            None => return SetState::Ahead(version),
         }
     }
-    let top = rows.len() as i64;
-    Ok(match top.cmp(&latest()) {
-        std::cmp::Ordering::Equal => SetState::Current,
-        std::cmp::Ordering::Less => SetState::Behind(top),
-        std::cmp::Ordering::Greater => SetState::Ahead(top),
-    })
+    match steps.iter().position(|s| !there.contains(&s.version)) {
+        None => SetState::Current,
+        Some(0) => SetState::Fresh,
+        Some(i) => SetState::Behind(steps[i - 1].version),
+    }
+}
+
+async fn applied_versions(conn: &mut SqliteConnection) -> Result<Vec<i64>, sqlx::Error> {
+    sqlx::query_scalar("SELECT version FROM _operator_migrations WHERE \"set\" = ?")
+        .bind(SET)
+        .fetch_all(conn)
+        .await
 }
 
 /// Bring the access set to current, in one `BEGIN IMMEDIATE`, seeding a
@@ -170,10 +250,9 @@ pub async fn state(conn: &mut SqliteConnection) -> Result<SetState, sqlx::Error>
 /// `Inconsistent` are refused with nothing written.
 pub async fn migrate(conn: &mut SqliteConnection, seed: &Seed) -> anyhow::Result<usize> {
     let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
-    let from = match state(&mut tx).await? {
+    match state(&mut tx).await? {
         SetState::Current => return Ok(0),
-        SetState::Fresh => 0,
-        SetState::Behind(n) => n,
+        SetState::Fresh | SetState::Behind(_) => {}
         SetState::Ahead(n) => anyhow::bail!(
             "access store migration set is at version {n}, newer than this binary's {}; \
              refusing to touch it (run the matching ikenga-server)",
@@ -182,10 +261,11 @@ pub async fn migrate(conn: &mut SqliteConnection, seed: &Seed) -> anyhow::Result
         SetState::Inconsistent(why) => {
             anyhow::bail!("access store migration set is inconsistent: {why}")
         }
-    };
+    }
     sqlx::query(CREATE_BOOKKEEPING).execute(&mut *tx).await?;
+    let there = applied_versions(&mut tx).await?;
     let mut applied = 0;
-    for step in STEPS.iter().filter(|s| s.version > from) {
+    for step in STEPS.iter().filter(|s| !there.contains(&s.version)) {
         match step.body {
             Body::Sql(sql) => {
                 sqlx::raw_sql(sql).execute(&mut *tx).await?;
@@ -280,8 +360,10 @@ mod tests {
 
     #[test]
     fn steps_are_gap_free_from_one() {
-        for (i, s) in STEPS.iter().enumerate() {
-            assert_eq!(s.version, i as i64 + 1);
+        let versions: Vec<i64> = STEPS.iter().map(|s| s.version).collect();
+        let all: Vec<i64> = (1..=latest()).collect();
+        assert_eq!(versions, all);
+        for s in STEPS {
             assert!(s.name.starts_with(&format!("{:04}_", s.version)));
         }
     }
@@ -289,7 +371,7 @@ mod tests {
     #[tokio::test]
     async fn t0_migrates_once_and_seeds_owner_host_and_genesis() {
         let mut conn = mem().await;
-        assert_eq!(migrate(&mut conn, &t0()).await.unwrap(), 4);
+        assert_eq!(migrate(&mut conn, &t0()).await.unwrap(), STEPS.len());
         assert_eq!(migrate(&mut conn, &t0()).await.unwrap(), 0);
         assert_eq!(state(&mut conn).await.unwrap(), SetState::Current);
         let tier: String = sqlx::query_scalar("SELECT v FROM store_meta WHERE k = 'tier'")
@@ -356,12 +438,45 @@ mod tests {
     async fn a_newer_set_is_refused_untouched() {
         let mut conn = mem().await;
         migrate(&mut conn, &t0()).await.unwrap();
-        sqlx::query("INSERT INTO _operator_migrations VALUES ('access', 5, '0005_future', 0)")
+        sqlx::query("INSERT INTO _operator_migrations VALUES ('access', 99, '0099_future', 0)")
             .execute(&mut conn)
             .await
             .unwrap();
-        assert_eq!(state(&mut conn).await.unwrap(), SetState::Ahead(5));
+        assert_eq!(state(&mut conn).await.unwrap(), SetState::Ahead(99));
         assert!(migrate(&mut conn, &t0()).await.is_err());
+    }
+
+    /// Two changes made side by side: a store that has the later number and
+    /// not the earlier gets the earlier when it comes.
+    #[test]
+    fn a_step_that_comes_late_is_still_wanted() {
+        let step = |version, name| Step {
+            version,
+            name,
+            body: Body::Sql(""),
+        };
+        let mut steps: Vec<Step> = STEPS.iter().filter(|s| s.version <= 5).copied().collect();
+        steps.extend([step(6, "0006_a"), step(7, "0007_b")]);
+        let has = |versions: &[i64]| -> Vec<(i64, String)> {
+            let name = |v: i64| steps.iter().find(|s| s.version == v).unwrap().name;
+            versions.iter().map(|v| (*v, name(*v).into())).collect()
+        };
+        let all = [1, 2, 3, 4, 5, 6, 7];
+        assert_eq!(compare(&steps, &has(&all)), SetState::Current);
+        let late = has(&[1, 2, 3, 4, 5, 7]);
+        assert_eq!(compare(&steps, &late), SetState::Behind(5));
+        // Without the step, this binary knows nothing of a gap.
+        steps.remove(5);
+        assert_eq!(compare(&steps, &late), SetState::Current);
+        // One that it has never heard of is a newer binary's.
+        let newer = [late.as_slice(), &[(8, "0008_c".to_string())]].concat();
+        assert_eq!(compare(&steps, &newer), SetState::Ahead(8));
+        // A gap in what every store has is damage.
+        let broken: Vec<_> = late.iter().filter(|(v, _)| *v != 3).cloned().collect();
+        assert!(matches!(
+            compare(&steps, &broken),
+            SetState::Inconsistent(_)
+        ));
     }
 
     /// §8.2 CHECKs the code relies on.
@@ -403,13 +518,104 @@ mod tests {
         assert!(revoked_with_secret.is_err());
     }
 
-    /// box-files WP-15: a v3 store (before `0004_file_links`) reaches v4,
-    /// and a fresh one is born with the table.
+    /// `0008_agent_lists` and what came after it, as a store from before them.
+    const UNDO_LISTS: &str = "DROP TABLE agent_lists; DROP TABLE key_lists; \
+         DROP TABLE leaving_items; DROP TABLE leaving; DROP TABLE leaving_places; \
+         DROP TABLE handovers; DROP TABLE service_asks; DROP TABLE service_always; \
+         DROP TABLE service_grant_repos; DROP TABLE service_grants; DROP TABLE service_days; \
+         DROP TABLE services; \
+         DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version IN (8, 9, 10, 11)";
+
+    /// `0006_ended_access`, as a store from before it was.
+    const UNDO_ENDED: &str = "DROP TABLE ended_access; \
+         ALTER TABLE file_links DROP COLUMN paused_at; \
+         DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version = 6";
+
+    /// It was made beside `0008_agent_lists`, so a store can have that one first.
     #[tokio::test]
-    async fn a_v3_store_reaches_v4_with_file_links() {
+    async fn a_store_without_ended_access_gets_it() {
+        let mut conn = mem().await;
+        migrate(&mut conn, &t0()).await.unwrap();
+        sqlx::raw_sql(UNDO_ENDED).execute(&mut conn).await.unwrap();
+        assert_eq!(migrate(&mut conn, &t0()).await.unwrap(), 1);
+        assert_eq!(state(&mut conn).await.unwrap(), SetState::Current);
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ended_access")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(n, 0);
+        sqlx::raw_sql("SELECT paused_at FROM file_links")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+
+    /// `0007_shared_ai_key`, as a store from before it was.
+    const UNDO_SHARED_KEY: &str = "DROP TABLE ai_key; DROP TABLE ai_key_users; \
+         DROP TABLE ai_account_defaults; DROP TABLE ai_key_open; \
+         DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version IN (7, 12)";
+
+    const UNDO_STOPPED: &str = "DROP TABLE stopped_agents; DROP TABLE kept_files; \
+         DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version IN (13, 14)";
+
+    /// Everything `0005_spending` creates, as a store from before it was.
+    const UNDO_SPENDING: &str = "DROP TABLE spending_runs; DROP TABLE spending_meters; \
+         DROP TABLE spending_limits; DROP TABLE spending_months; \
+         DROP TABLE spending_requests; DROP TABLE spending_notices; \
+         DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version = 5";
+
+    #[tokio::test]
+    async fn a_v4_store_reaches_the_latest_with_spending() {
+        let mut conn = mem().await;
+        migrate(&mut conn, &t0()).await.unwrap();
+        sqlx::raw_sql(UNDO_STOPPED)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        sqlx::raw_sql(UNDO_LISTS).execute(&mut conn).await.unwrap();
+        sqlx::raw_sql(UNDO_ENDED).execute(&mut conn).await.unwrap();
+        sqlx::raw_sql(UNDO_SHARED_KEY)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        sqlx::raw_sql(UNDO_SPENDING)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(state(&mut conn).await.unwrap(), SetState::Behind(4));
+        assert_eq!(
+            migrate(&mut conn, &t0()).await.unwrap(),
+            STEPS.iter().filter(|s| s.version > 4).count()
+        );
+        assert_eq!(state(&mut conn).await.unwrap(), SetState::Current);
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM spending_runs")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    /// box-files WP-15: a v3 store (before `0004_file_links`) gets the table,
+    /// and everything after it; a fresh one is born with it.
+    #[tokio::test]
+    async fn a_v3_store_reaches_the_latest_with_file_links() {
         let mut conn = mem().await;
         migrate(&mut conn, &t0()).await.unwrap();
         // Roll the store back to how a v3 binary left it.
+        sqlx::raw_sql(UNDO_STOPPED)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        sqlx::raw_sql(UNDO_LISTS).execute(&mut conn).await.unwrap();
+        sqlx::raw_sql(UNDO_ENDED).execute(&mut conn).await.unwrap();
+        sqlx::raw_sql(UNDO_SHARED_KEY)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        sqlx::raw_sql(UNDO_SPENDING)
+            .execute(&mut conn)
+            .await
+            .unwrap();
         sqlx::raw_sql(
             "DROP TABLE file_links; \
              DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version = 4",
@@ -418,7 +624,10 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(state(&mut conn).await.unwrap(), SetState::Behind(3));
-        assert_eq!(migrate(&mut conn, &t0()).await.unwrap(), 1);
+        assert_eq!(
+            migrate(&mut conn, &t0()).await.unwrap(),
+            STEPS.iter().filter(|s| s.version > 3).count()
+        );
         assert_eq!(state(&mut conn).await.unwrap(), SetState::Current);
         let n: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'file_links'",
@@ -427,7 +636,6 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(n, 1);
-        assert_eq!(latest(), 4);
     }
 
     /// 06-file-links-security §3: the CHECKs refuse `text/html`, a relative

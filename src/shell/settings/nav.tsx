@@ -1,4 +1,4 @@
-// The settings pages: sixteen of them, in four sidebar groups. This list is
+// The settings pages: nineteen of them, in four sidebar groups. This list is
 // the one source for the sidebar, the page headers and settings search, so a
 // page or a setting that isn't here can't be found, and `anchor` ties every
 // search result to a control on the page (`e2e/settings.spec.ts` opens each).
@@ -8,9 +8,11 @@ import {
 	Bot,
 	Database,
 	FolderKanban,
+	Grid3x3,
 	Info,
 	Keyboard,
 	KeyRound,
+	KeySquare,
 	type LucideIcon,
 	Palette,
 	PanelsTopLeft,
@@ -21,8 +23,9 @@ import {
 	SquareTerminal,
 	UserRound,
 	Users,
+	Wallet,
 } from 'lucide-react';
-import { useId, type KeyboardEvent } from 'react';
+import { type KeyboardEvent, useId } from 'react';
 
 import { Input } from '@/components/ui/input';
 import { cn } from '@/components/ui/utils';
@@ -34,10 +37,13 @@ export type SettingsSectionId =
 	| 'actions'
 	| 'notifications'
 	| 'engines'
+	| 'ai-accounts'
+	| 'spending'
 	| 'permissions'
 	| 'terminal'
 	| 'services'
 	| 'secrets'
+	| 'access'
 	| 'devices'
 	| 'people'
 	| 'projects'
@@ -182,6 +188,30 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
 				help: 'Instead of a terminal, here and on your phone',
 				keywords: 'conversations chat messages phone',
 			},
+			{
+				field: 'engines.claudeModel',
+				label: 'Claude’s model',
+				help: 'For new conversations and Claude terminals',
+				keywords: 'default model opus sonnet haiku fable start new sessions',
+			},
+			{
+				field: 'engines.claudeEffort',
+				label: 'Claude’s effort',
+				help: 'How long it thinks',
+				keywords: 'thinking reasoning low medium high max start',
+			},
+			{
+				field: 'engines.claudeConversationMode',
+				label: 'New conversations with Claude',
+				help: 'Ask first, plan, auto, or skip all permissions',
+				keywords: 'permissions skip dangerously approve allow ask yolo mode bypass start',
+			},
+			{
+				field: 'engines.claudeTerminalsAsk',
+				label: 'Claude terminals',
+				help: 'Ask first, plan, auto, or skip all permissions',
+				keywords: 'permissions skip dangerously approve allow ask yolo mode bypass terminal start',
+			},
 			row('Engines on this computer', 'engine-list', {
 				help: 'Version, sign-in and where each one is',
 				keywords: 'installed version path binary sign in auth',
@@ -189,6 +219,48 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
 			row('Agent files', 'agent-files', {
 				help: 'Skills, agents, commands and hooks',
 				keywords: 'claude config mcp',
+			}),
+		],
+	},
+	{
+		id: 'ai-accounts',
+		label: 'AI accounts',
+		Icon: KeySquare,
+		description: 'What your agents run on: keys shared with everyone, or your own sign-ins.',
+		fields: [
+			row('Shared keys', 'shared-key', {
+				help: 'One Claude, OpenAI or OpenRouter key for everyone, with limits',
+				keywords: 'api key share organization team console anthropic openai openrouter billing',
+				only: 'server',
+			}),
+			row('Your own sign-ins', 'own-claude', {
+				help: 'Your own Claude, Codex and OpenCode',
+				keywords: 'claude codex opencode chatgpt login subscription account pro max',
+			}),
+			row('What your new work starts with', 'account-default', {
+				help: 'The shared key, or your own sign-in',
+				keywords: 'default account paid by',
+				only: 'server',
+			}),
+		],
+	},
+	{
+		id: 'spending',
+		label: 'Spending',
+		Icon: Wallet,
+		description: 'What agents cost this month, and where they stop. The figures are estimates.',
+		fields: [
+			row('Spent this month', 'spending', {
+				help: 'By person, agent and provider',
+				keywords: 'spending cost costs money usage bill billing budget tokens price dollars',
+			}),
+			row('Default limits', 'spending-limits', {
+				help: 'For each person and each agent',
+				keywords: 'spending limit budget cap maximum stop monthly',
+			}),
+			row('Your own sign-in', 'own-sign-in', {
+				help: 'What runs on your own plan would cost',
+				keywords: 'spending subscription plan not counted private',
 			}),
 		],
 	},
@@ -290,6 +362,30 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
 		],
 	},
 	{
+		id: 'access',
+		label: 'Access',
+		Icon: Grid3x3,
+		description: 'What your agents and packages can use, and when they last did.',
+		fields: [
+			row('Services and AI accounts', 'access-services', {
+				help: 'Which keys are saved, and what can use them',
+				keywords: 'access keys tokens github claude openai openrouter',
+			}),
+			row('GitHub for your team', 'access-github', {
+				help: 'Who can use it, and what asks first',
+				keywords: 'github give access agents token key requests approve',
+				only: 'server',
+			}),
+			row('Who can use what', 'access-grid', {
+				help: 'Your agents and packages, against each service',
+				keywords: 'access grid matrix permissions agents packages services',
+			}),
+			row('When keys were used', 'access-log', {
+				keywords: 'key log history last used saved removed',
+			}),
+		],
+	},
+	{
 		id: 'devices',
 		label: 'Phone and other devices',
 		Icon: Smartphone,
@@ -347,7 +443,8 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
 				field: 'workspace.explorerSections',
 				label: 'In the Project sidebar',
 				help: 'Show, hide and reorder its sections',
-				keywords: 'explorer sections files sessions artifacts to-dos scratchpads automations views',
+				keywords:
+					'explorer sections files sessions artifacts to-dos scratchpads automations equipment ngwa views',
 			},
 			{
 				field: 'workspace.artifact.defaultSink',
@@ -435,8 +532,8 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
 	ids: readonly SettingsSectionId[];
 }> = [
 	{ label: 'You', ids: ['profile', 'appearance', 'actions', 'notifications'] },
-	{ label: 'Agents', ids: ['engines', 'permissions', 'terminal'] },
-	{ label: 'Connections', ids: ['services', 'secrets', 'devices', 'people'] },
+	{ label: 'Agents', ids: ['engines', 'ai-accounts', 'spending', 'permissions', 'terminal'] },
+	{ label: 'Connections', ids: ['services', 'secrets', 'access', 'devices', 'people'] },
 	{ label: 'Ikenga', ids: ['projects', 'layout', 'audit', 'storage', 'about'] },
 ];
 

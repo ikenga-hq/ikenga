@@ -19,12 +19,14 @@
 //!   [`sent`] for a command;
 //! * [`child`] — a T1 principal child's audit outbox, which the broker (the
 //!   chain's one writer) drains: the daemon's held-hook asks end inside a
-//!   child.
+//!   child;
+//! * [`keys`] — which saved key was given out, saved or removed.
 
 pub mod absorb;
 pub mod chain;
 pub mod child;
 pub mod export;
+pub mod keys;
 pub mod list;
 pub mod reseal;
 pub mod sent;
@@ -118,6 +120,16 @@ const KINDS: &[(&str, Category, bool)] = &[
     ("policy.owner_approval_changed", Category::People, true),
     ("ownership.offered", Category::People, true),
     ("ownership.accepted", Category::People, true),
+    ("ownership.declined", Category::People, false),
+    // The People page: ending somebody's access must work while degraded;
+    // giving it back is a new grant.
+    ("person.access_ended", Category::People, false),
+    ("person.keys_removed", Category::People, false),
+    ("person.agents_off", Category::People, false),
+    ("person.leaving_answered", Category::People, false),
+    ("person.files_kept", Category::People, false),
+    ("person.files_deleted", Category::People, false),
+    ("person.access_restored", Category::People, true),
     // box-files WP-15 (06-file-links §8.1): outside file links. Creating one
     // is a new grant (gated); revoking must work while degraded (P-35).
     ("link.created", Category::People, true),
@@ -166,6 +178,35 @@ const KINDS: &[(&str, Category, bool)] = &[
     ("changes.unstaged", Category::Access, false),
     ("changes.reverted", Category::Access, false),
     ("changes.put_back", Category::Access, false),
+    // A saved key was given out, saved or removed (its name, never a value).
+    ("key.used", Category::Access, false),
+    ("key.saved", Category::Access, false),
+    ("key.removed", Category::Access, false),
+    // On a server: the keys set for everyone or for one account changed.
+    ("key.list_changed", Category::Access, false),
+    // spending
+    ("spending.limit_changed", Category::Access, false),
+    ("spending.answered", Category::Access, false),
+    // a shared AI key: whose it is, its name and last four characters only
+    ("ai_key.shared", Category::Access, false),
+    ("ai_key.replaced", Category::Access, false),
+    ("ai_key.changed", Category::Access, false),
+    ("ai_key.stopped", Category::Access, false),
+    // GitHub's key (its account and last four characters only), who may use
+    // it, and what was done with it. Giving access is a new grant.
+    ("service.connected", Category::Access, false),
+    ("service.replaced", Category::Access, false),
+    ("service.disconnected", Category::Access, false),
+    ("service.access_given", Category::Access, true),
+    ("service.access_changed", Category::Access, true),
+    ("service.access_ended", Category::Access, false),
+    ("service.used", Category::Access, false),
+    ("service.refused", Category::Access, false),
+    ("service.asked", Category::Access, false),
+    ("service.answered", Category::Access, false),
+    // All of an agent's access was stopped, or counts again.
+    ("agent.stopped", Category::Access, false),
+    ("agent.allowed", Category::Access, false),
 ];
 
 /// `kind` as the list's `'static` spelling, or `None` outside §6.5.
@@ -755,6 +796,8 @@ mod tests {
     /// §6.5: which share reads are views — Guest and artifact-scope only,
     /// file-content reads only, and on an artifact share the artifact
     /// itself (named project-relative).
+    // The broker runs on Unix, and compares whole paths as they are written there.
+    #[cfg(unix)]
     #[test]
     fn views_are_guest_and_artifact_scope_reads() {
         use crate::access::Role;
@@ -843,6 +886,8 @@ mod tests {
 
     /// §6.5: one `share.artifact_viewed` per (member, path, hour), with the
     /// project key and the path; an own-workspace read writes none.
+    // The broker runs on Unix, and compares whole paths as they are written there.
+    #[cfg(unix)]
     #[tokio::test]
     async fn artifact_views_are_audited_once_per_hour() {
         use crate::access::{AccessStore, Role};

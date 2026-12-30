@@ -157,7 +157,9 @@ test('says why there is nothing to see', async ({ page }, info) => {
 	await shot(page, info, 'history-none.png');
 });
 test('a version that isn’t text', async ({ page }) => {
-	await open(page, { changes_version: { after: { kind: 'binary', size: 2048 }, before: text('') } });
+	await open(page, {
+		changes_version: { after: { kind: 'binary', size: 2048 }, before: text('') },
+	});
 	await expect(history(page)).toContainText('This version isn’t text (2 KB)');
 });
 

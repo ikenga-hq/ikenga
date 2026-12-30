@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
-import { fsRead } from '@/lib/tauri-cmd';
-import { CannotPreviewPlate } from '../chrome/cannot-preview-plate';
-import { isPreviewTooLarge } from '../lib/preview-cap';
+import { useMemo, useState } from 'react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
+import { FileProblem } from '../chrome/file-problem';
+import { decodeForView } from '../editing/text-document';
+import { type LoadedFile, WithFile } from '../lib/with-file';
 
 interface PenViewProps {
 	path: string;
@@ -17,61 +17,26 @@ interface PenViewProps {
 // object becomes a node, arrays become indexed children, primitive leaves
 // stop the walk.
 export function PenView({ path }: PenViewProps) {
-	const [state, setState] = useState<
-		{ kind: 'loading' } | { kind: 'ready'; doc: unknown } | { kind: 'error'; message: string }
-	>({ kind: 'loading' });
+	return <WithFile path={path}>{(file) => <PenTree file={file} />}</WithFile>;
+}
+
+function PenTree({ file }: { file: LoadedFile }) {
 	const [selected, setSelected] = useState<string[]>([]);
-
-	useEffect(() => {
-		let cancelled = false;
-		setState({ kind: 'loading' });
-		fsRead(path)
-			.then((res) => {
-				if (cancelled) return;
-				try {
-					const text = new TextDecoder('utf-8', { fatal: false }).decode(new Uint8Array(res.bytes));
-					setState({ kind: 'ready', doc: JSON.parse(text) });
-				} catch (err) {
-					setState({
-						kind: 'error',
-						message: err instanceof Error ? err.message : String(err),
-					});
-				}
-			})
-			.catch((err) => {
-				if (cancelled) return;
-				setState({
-					kind: 'error',
-					message: err instanceof Error ? err.message : String(err),
-				});
-			});
-		return () => {
-			cancelled = true;
-		};
-	}, [path]);
-
-	const selectedValue = useMemo(() => {
-		if (state.kind !== 'ready') return undefined;
-		return getAt(state.doc, selected);
-	}, [state, selected]);
-
-	if (state.kind === 'loading') {
-		return (
-			<div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-				<Loader2 className="mr-2 h-4 w-4 animate-spin" /> Loading…
-			</div>
-		);
-	}
-	if (state.kind === 'error') {
-		if (isPreviewTooLarge(state.message)) {
-			return <CannotPreviewPlate path={path} message={state.message} />;
+	const parsed = useMemo<{ doc: unknown } | { why: string }>(() => {
+		try {
+			return { doc: JSON.parse(decodeForView(file.bytes)) };
+		} catch (e) {
+			return { why: e instanceof Error ? e.message : String(e) };
 		}
-		return (
-			<div className="flex h-full items-start justify-center p-6 text-xs text-destructive">
-				<AlertCircle className="mr-2 mt-0.5 h-4 w-4 shrink-0" />
-				<span className="break-all">{state.message}</span>
-			</div>
-		);
+	}, [file]);
+
+	const selectedValue = useMemo(
+		() => ('doc' in parsed ? getAt(parsed.doc, selected) : undefined),
+		[parsed, selected]
+	);
+
+	if ('why' in parsed) {
+		return <FileProblem path={file.path} problem={{ kind: 'broken', detail: parsed.why }} />;
 	}
 
 	return (
@@ -79,7 +44,7 @@ export function PenView({ path }: PenViewProps) {
 			<div className="overflow-auto border-r border-border bg-muted/10 p-2 text-xs">
 				<PenNode
 					label="(root)"
-					value={state.doc}
+					value={parsed.doc}
 					path={[]}
 					selected={selected}
 					onSelect={setSelected}

@@ -6,19 +6,34 @@
 // and JSON5 has no parser here, so it is saved unvalidated and the toolbar says
 // so.
 //
-// Positions are best effort: V8 puts "line L column C" (or "position N") in its
-// JSON.parse messages, but WebKit — the desktop webview on Linux and macOS —
-// gives none, so there the error shows without a "Go to line" link.
+// Whether JSON is right is the browser's word; what is wrong and where is ours
+// (`json-problem.ts`): the browsers' messages differ, and WebKit's have no line.
+
+import { type JsonRules, jsonProblem } from '../lib/json-problem';
 
 export type ValidationResult =
 	| { ok: true }
-	| { ok: false; message: string; line?: number; col?: number };
+	| {
+			ok: false;
+			/** Goes on after "Not saved: ". */
+			message: string;
+			/** What the file has to be. */
+			format: 'JSON' | 'YAML' | 'TOML';
+			/** The parser's own words, where ours don't say it all. */
+			detail?: string;
+			line?: number;
+			col?: number;
+	  };
 
 export type Validator = (text: string) => Promise<ValidationResult>;
 
-export type ValidationKind = 'json' | 'jsonl' | 'yaml' | 'toml' | 'unvalidated' | 'none';
+export type ValidationKind = 'json' | 'settings' | 'jsonl' | 'yaml' | 'toml' | 'unvalidated' | 'none';
 
 const OK: ValidationResult = { ok: true };
+
+/** Settings whose own programs take comments and a last comma. */
+const SETTINGS =
+	/(?:^|[\\/])(?:[tj]sconfig[^\\/]*|devcontainer|\.eslintrc|\.vscode[\\/][^\\/]+)\.json$|\.(?:jsonc|code-workspace)$/;
 
 /** Which check a path gets on save. `unvalidated` = a structured format we
  *  cannot parse here (JSON5); `none` = plain text. */
@@ -26,6 +41,7 @@ export function validationKindFor(path: string): ValidationKind {
 	const lower = path.toLowerCase();
 	if (lower.endsWith('.jsonl') || lower.endsWith('.ndjson')) return 'jsonl';
 	if (lower.endsWith('.json5')) return 'unvalidated';
+	if (SETTINGS.test(lower)) return 'settings';
 	if (lower.endsWith('.json')) return 'json';
 	if (lower.endsWith('.yaml') || lower.endsWith('.yml')) return 'yaml';
 	if (lower.endsWith('.toml')) return 'toml';
@@ -37,6 +53,8 @@ export function validatorFor(path: string): Validator | null {
 	switch (validationKindFor(path)) {
 		case 'json':
 			return async (text) => validateJson(text);
+		case 'settings':
+			return async (text) => validateJson(text, { relaxed: true });
 		case 'jsonl':
 			return async (text) => validateJsonLines(text);
 		case 'yaml':
@@ -48,33 +66,27 @@ export function validatorFor(path: string): Validator | null {
 	}
 }
 
-export function validateJson(text: string): ValidationResult {
+export function validateJson(text: string, rules: JsonRules = {}): ValidationResult {
+	let detail: string;
 	try {
 		JSON.parse(text);
 		return OK;
 	} catch (err) {
-		const message = errMessage(err);
-		return { ok: false, message: `Invalid JSON: ${message}`, ...jsonPosition(message, text) };
+		detail = errMessage(err);
 	}
+	const wrong = jsonProblem(text, rules);
+	if (!wrong) {
+		return rules.relaxed ? OK : { ok: false, format: 'JSON', message: 'it isn’t JSON', detail };
+	}
+	return { ok: false, format: 'JSON', message: wrong.says, line: wrong.line, col: wrong.col };
 }
 
 export function validateJsonLines(text: string): ValidationResult {
 	const lines = text.split('\n');
 	for (let i = 0; i < lines.length; i++) {
-		const line = lines[i];
-		if (line.trim() === '') continue;
-		try {
-			JSON.parse(line);
-		} catch (err) {
-			const message = errMessage(err);
-			const pos = jsonPosition(message, line);
-			return {
-				ok: false,
-				message: `Invalid JSON on line ${i + 1}: ${message}`,
-				line: i + 1,
-				col: pos.col,
-			};
-		}
+		if (lines[i].trim() === '') continue;
+		const r = validateJson(lines[i], { firstLine: i + 1 });
+		if (!r.ok) return r;
 	}
 	return OK;
 }
@@ -93,7 +105,9 @@ export async function validateYaml(text: string): Promise<ValidationResult> {
 	const pos = first.linePos?.[0];
 	return {
 		ok: false,
-		message: `Invalid YAML: ${firstLine(first.message ?? 'parse error')}`,
+		format: 'YAML',
+		message: pos ? `line ${pos.line} isn’t right` : 'something in it isn’t right',
+		detail: firstLine(first.message ?? '').replace(/ at line \d+, column \d+:?$/, ''),
 		line: pos?.line,
 		col: pos?.col,
 	};
@@ -108,25 +122,18 @@ export async function validateToml(text: string): Promise<ValidationResult> {
 		const e = err as { line?: number; column?: number };
 		return {
 			ok: false,
-			message: `Invalid TOML: ${firstLine(errMessage(err))}`,
+			format: 'TOML',
+			message: typeof e.line === 'number' ? `line ${e.line} isn’t right` : 'something in it isn’t right',
+			detail: firstLine(errMessage(err)).replace(/^Invalid TOML document: /, ''),
 			line: typeof e.line === 'number' ? e.line : undefined,
 			col: typeof e.column === 'number' ? e.column : undefined,
 		};
 	}
 }
 
-/** Line/column from a V8 JSON.parse message; nothing from WebKit's. */
-export function jsonPosition(message: string, text: string): { line?: number; col?: number } {
-	const lc = /line (\d+) column (\d+)/.exec(message);
-	if (lc) return { line: Number(lc[1]), col: Number(lc[2]) };
-	const p = /position (\d+)/.exec(message);
-	if (!p) return {};
-	const offset = Math.min(Number(p[1]), text.length);
-	const before = text.slice(0, offset);
-	const line = before.split('\n').length;
-	const col = offset - before.lastIndexOf('\n');
-	return { line, col };
-}
+/** As a sentence of its own. */
+export const asSentence = (message: string): string =>
+	`${message.charAt(0).toUpperCase()}${message.slice(1)}.`;
 
 function errMessage(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);

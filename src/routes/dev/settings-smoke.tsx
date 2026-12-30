@@ -82,10 +82,10 @@ function SettingsSmoke() {
 			try {
 				const r = await pkgSettingsGet(PKG_ID);
 				const v = r.values;
-				defaultsOk = v.api_token === '' && v.max_items === 50 && v.enabled === true;
+				defaultsOk = v.max_items === 50 && v.enabled === true;
 				log(
 					'DEFAULTS',
-					`api_token=${JSON.stringify(v.api_token)} max_items=${JSON.stringify(v.max_items)} enabled=${JSON.stringify(v.enabled)} match=${defaultsOk}`
+					`max_items=${JSON.stringify(v.max_items)} enabled=${JSON.stringify(v.enabled)} match=${defaultsOk}`
 				);
 			} catch (e) {
 				log('DEFAULTS', `FAIL ${(e as Error).message ?? String(e)}`);

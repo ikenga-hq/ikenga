@@ -13,6 +13,10 @@ export function writerName(by: string | null | undefined): string | null {
 
 export function errorText(e: unknown): string {
 	const text = e instanceof Error ? e.message : String(e);
+	if (text.includes('file_online_only:')) {
+		return 'It isn’t on this computer. Open the file once to download it.';
+	}
+	if (text.includes('file_in_use:')) return 'Another program is using it.';
 	// What a browser says when nothing answered at all.
 	return /failed to fetch|networkerror|load failed/i.test(text)
 		? 'Ikenga’s local service didn’t answer.'

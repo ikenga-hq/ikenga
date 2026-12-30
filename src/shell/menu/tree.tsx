@@ -26,6 +26,7 @@
 import { getEffectiveMenu } from '@/lib/actions/store';
 import { findEntry, labelFor } from '@/lib/keymap/registry';
 import { runMenuAction } from './resolve';
+import { openExternalUrl } from '@/lib/transport/shims';
 import { isMacPlatform, toAccelerator } from '@/lib/keymap/platform';
 import { modeForRoute } from '@/lib/shell/mode-routes';
 import { useShellStore } from '@/lib/shell/shell-store';
@@ -150,10 +151,10 @@ const NATIVE_ONLY_ACTIONS: Readonly<Record<string, () => void>> = {
 	'ngwa.health': () => goto('/ngwa/health'),
 	'ikenga.check-updates': () => goto('/settings/about'),
 	'help.docs': () => {
-		window.open('https://royalti.io/docs', '_blank');
+		void openExternalUrl('https://royalti.io/docs');
 	},
 	'help.feedback': () => {
-		window.open('mailto:feedback@royalti.io?subject=Royalti%20PA%20Feedback', '_blank');
+		void openExternalUrl('mailto:feedback@royalti.io?subject=Royalti%20PA%20Feedback');
 	},
 	// `explorer.toggle` / `companion.toggle` / `pane.split-right` /
 	// `pane.split-down` are owned by `workspace.tsx`'s `useCommands` (real

@@ -269,10 +269,7 @@ fn write_document(path: &Path, doc: &Document) -> Result<(), StoreError> {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "config.toml".to_string()),
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
+        uuid::Uuid::new_v4().simple()
     );
     let tmp = parent.join(tmp_name);
     std::fs::write(&tmp, rendered).map_err(|e| StoreError::Io {

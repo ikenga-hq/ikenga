@@ -10,12 +10,14 @@
  */
 
 import { create } from 'zustand';
-import { currentShare, listen } from '@/lib/transport';
+import { currentShare, isRemoteWebSession, listen } from '@/lib/transport';
 import {
-	fsStat, ptyTerminalList, settingsGet, type TerminalDescriptor } from '@/lib/tauri-cmd';
+	fsStat, ptyTerminalList, type SessionPlace, settingsGet, termHooksPlaces, type TerminalDescriptor } from '@/lib/tauri-cmd';
 import { forgetActivity, recordActivity } from '@/terminal/agent-activity';
 import { recordEvent } from '@/terminal/session-log';
 import { RESUME_TERMINALS_KEY } from '@/lib/shell-profiles';
+import { claudeTerminalStart } from './claude-asks';
+import { buildClaudeWrappedCmd } from './claude-wrap';
 import type { AgentWrapOpts } from './claude-wrap';
 import { loadClaudeSettingsPath } from './claude-settings';
 import { Pty } from './pty-bridge';
@@ -23,6 +25,7 @@ import { attachCapture } from './pty-output-buffer';
 import { acquirePty, disposePty, getPty } from './pty-registry';
 import { buildSpawnOpts } from './spawn-opts';
 import { createNetworkErrnoScanner } from '@/lib/wsl-health/errno';
+import { isWindows } from '@/lib/platform';
 import { isWslTab, scansForNetworkErrno, wslTabDistro } from '@/lib/wsl-health/tabs';
 import type { HookEventPayload } from './tool-call-feed';
 
@@ -65,6 +68,8 @@ export interface TerminalTab {
 	/** The last conversation this tab had. Unlike `claudeSessionId` it outlives
 	 *  the agent and the PTY, so an exited tab can still offer Resume. */
 	lastClaudeSessionId?: string | null;
+	/** Where Claude keeps the record of the last session here, as its hooks said. */
+	claudeRecord?: ClaudeRecord;
 	/** True between this tab's Claude `SessionStart` and its `SessionEnd` /
 	 *  PTY exit (the store-level hooks listener below). In memory only —
 	 *  never persisted, so a restored tab reads not-live until a fresh
@@ -109,6 +114,9 @@ interface TerminalState {
 	tabs: TerminalTab[];
 	activeId: string | null;
 	rehydrated: boolean;
+	/** Those that were running when Ikenga closed have been started again, or it is
+	 *  settled that they aren't. Before, `waits` only means "not yet". */
+	settled: boolean;
 	/** Set when the last rehydrate couldn't read the saved tab list or the
 	 *  resume setting. `holdsSave` means the saved list was unreadable, so
 	 *  saving is paused (the next save would overwrite it with whatever is
@@ -139,6 +147,7 @@ interface TerminalState {
 	/** A string id marks the agent live (`SessionStart`); `null` marks it
 	 *  ended (`SessionEnd`, PTY exit, restart). */
 	setClaudeSessionId: (id: string, sessionId: string | null) => void;
+	setClaudeRecord: (id: string, record: ClaudeRecord) => void;
 	/** Respawn an exited tab into its last conversation (`canResumeTab`). */
 	resumeConversation: (id: string) => void;
 	updateCwd: (id: string, cwd: string) => void;
@@ -165,12 +174,26 @@ interface TerminalState {
 
 // --- persistence helpers ---------------------------------------------------
 
+export interface ClaudeRecord {
+	session: string;
+	/** Its path, as the system says it on which Claude runs. */
+	path: string;
+	/** The folder Claude works in, likewise. */
+	cwd: string | null;
+	/** It runs in WSL. What Ikenga hears of such a session can be this alone. */
+	wsl: boolean;
+	/** `null`: the hook didn't say. */
+	distro: string | null;
+	ended: boolean;
+}
+
 interface SerializedTab {
 	id: string;
 	title: string;
 	spec: TerminalTab['spec'];
 	claudeSessionId?: string | null;
 	lastClaudeSessionId?: string | null;
+	claudeRecord?: ClaudeRecord;
 	ptyId?: string | null;
 	mode?: 'persistent' | 'ephemeral';
 	status: TerminalTab['status'];
@@ -231,6 +254,7 @@ function serialize(tabs: TerminalTab[]): SerializedTab[] {
 			spec,
 			claudeSessionId,
 			lastClaudeSessionId,
+			claudeRecord,
 			ptyId,
 			mode,
 			status,
@@ -257,6 +281,7 @@ function serialize(tabs: TerminalTab[]): SerializedTab[] {
 				spec: { ...spec, env: stripSecretEnv(spec.env), wrap },
 				claudeSessionId,
 				lastClaudeSessionId,
+				claudeRecord,
 				ptyId: isPersistent ? ptyId : null,
 				mode: isPersistent ? 'persistent' : 'ephemeral',
 				status: isCurrentlyRunning ? (isPersistent && ptyId ? 'running' : 'exited') : status,
@@ -499,6 +524,35 @@ async function folderOf(tab: TerminalTab): Promise<StartError['folder']> {
 	}
 }
 
+/** `tab` as it starts now: a Claude one asks first or not by the setting of this moment,
+ *  and so for its mode and effort. Its model is the one it was made or first started with,
+ *  and a past session opened in it keeps its own.
+ *  Kept on the tab, which says from then on how it was started. */
+async function withTodaysAnswer(tab: TerminalTab): Promise<TerminalTab> {
+	const { wrap } = tab.spec;
+	if (!wrap || (wrap.engine ?? 'claude') !== 'claude') return tab;
+	const { terminalsAsk: asks, terminalMode, effort, model } = await claudeTerminalStart();
+	// A role that needs a stronger model, and a past session (`resumePast`: resumed, no role).
+	const keepsItsOwn = ({ wrap: w }: TerminalTab['spec']) =>
+		w?.role === 'plan' || (!w?.role && Boolean(tab.claudeSessionId));
+	// `cmd` too: it was made with the tab, before this was known, and what lists the
+	// terminals shows it.
+	const today = (spec: TerminalTab['spec']): TerminalTab['spec'] => {
+		const now = {
+			...spec.wrap,
+			asks,
+			permissionMode: asks ? terminalMode : null,
+			effort,
+			model: spec.wrap?.model || (keepsItsOwn(spec) ? null : model),
+		};
+		return { ...spec, wrap: now, cmd: buildClaudeWrappedCmd(now) };
+	};
+	useTerminalStore.setState((s) => ({
+		tabs: s.tabs.map((t) => (t.id === tab.id && t.spec.wrap ? { ...t, spec: today(t.spec) } : t)),
+	}));
+	return { ...tab, spec: today(tab.spec) };
+}
+
 /**
  * The one way to get a tab's PTY: attaches when the tab carries a `ptyId`,
  * otherwise spawns. Single-flight per tab id (see `acquirePty`), so the
@@ -526,7 +580,7 @@ export function openTabPty(tab: TerminalTab, opts: { forceEphemeral?: boolean } 
 					.then((m) => m.prelaunchWslProbe(distro))
 					.catch(() => {});
 			}
-			const spawnOpts = buildSpawnOpts(tab, tab.id);
+			const spawnOpts = buildSpawnOpts(await withTodaysAnswer(tab), tab.id);
 			// `forceEphemeral`: an in-process PTY Rust can see (a seat's terminal,
 			// G-SEATS P-10), never the daemon.
 			const folder = await folderOf(tab);
@@ -632,6 +686,7 @@ function toRestoredTab(
 
 	return {
 		...p,
+		claudeRecord: p.claudeRecord && { ...p.claudeRecord, ended: true },
 		// Saved with its prompt, by an older version or a quit mid-start: whether
 		// the agent got it is unknown, and doing the work twice is the worse
 		// mistake.
@@ -666,6 +721,39 @@ async function liveTerminalsById(): Promise<Map<string, TerminalDescriptor> | nu
 	} catch (err) {
 		console.warn('[terminal/session-store] ptyTerminalList failed during rehydrate', err);
 		return null;
+	}
+}
+
+/** When this run of the app began. */
+const BEGAN = Date.now();
+
+/** An agent that was running when Ikenga last closed and isn't now: it waits to be
+ *  told, or starting it again failed. Not one that ended by itself, nor one that
+ *  has run since. */
+export const didntComeBack = (t: TerminalTab): boolean =>
+	Boolean(t.spec.wrap) &&
+	!t.closed &&
+	(t.waits === true ||
+		(t.status === 'error' && t.createdAt < BEGAN && t.startedAt === undefined));
+
+/** Start it again: its last conversation, or a new one where there is none to go on
+ *  with. Resolves once it runs or has failed; never rejects. */
+export async function bringBack(id: string): Promise<void> {
+	const store = useTerminalStore.getState();
+	const tab = store.tabs.find((t) => t.id === id);
+	if (!tab) return;
+	if (canResumeTab(tab)) store.resumeConversation(id);
+	else {
+		store.setPtyId(id, null);
+		store.setClaudeSessionId(id, null);
+		store.setStatus(id, 'spawning');
+	}
+	const now = useTerminalStore.getState().tabs.find((t) => t.id === id);
+	if (!now) return;
+	try {
+		await openTabPty(now);
+	} catch (err) {
+		useTerminalStore.getState().failStart(id, err);
 	}
 }
 
@@ -712,6 +800,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 		tabs: [],
 		activeId: null,
 		rehydrated: false,
+		settled: false,
 		restoreError: null,
 
 		dismissRestoreError: () => {
@@ -890,7 +979,13 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 								// PTY exit ends the agent and any prompt; a (re)spawn
 								// starts from neither until its own hooks say so.
 								...(status === 'exited' || status === 'error' || status === 'spawning'
-									? { agentLive: false, permissionPending: false }
+									? {
+											agentLive: false,
+											permissionPending: false,
+											...(t.claudeRecord
+												? { claudeRecord: { ...t.claudeRecord, ended: true } }
+												: {}),
+										}
 									: {}),
 								wasRunning:
 									status === 'running' || status === 'spawning'
@@ -923,6 +1018,11 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 						: t
 				),
 			}));
+			persistDebounced();
+		},
+
+		setClaudeRecord: (id, claudeRecord) => {
+			set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, claudeRecord } : t)) }));
 			persistDebounced();
 		},
 
@@ -1044,10 +1144,12 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 						}
 					}
 				}
+				set({ settled: true });
 			} catch (err) {
 				console.warn('[terminal/session-store] rehydrate failed', err);
 				set({
 					rehydrated: true,
+					settled: true,
 					restoreError: get().restoreError ?? {
 						message: `Couldn't restore your previous terminals: ${errText(err)}.`,
 						holdsSave: false,
@@ -1143,8 +1245,22 @@ export function applyAgentHook(p: AgentHookPayload | null | undefined): void {
 	recordEvent(tabId, p);
 
 	if (event === 'SessionStart' && p.session_id) {
-		if (tab.status === 'running') store.setClaudeSessionId(tabId, p.session_id);
+		if (tab.status === 'running') {
+			store.setClaudeSessionId(tabId, p.session_id);
+			// One in WSL may have said more already (`applySessionPlace`).
+			if (p.transcript_path && !(tab.claudeRecord?.wsl && tab.claudeRecord.session === p.session_id)) {
+				store.setClaudeRecord(tabId, {
+					session: p.session_id,
+					path: p.transcript_path,
+					cwd: p.cwd ?? null,
+					wsl: isWindows && p.transcript_path.startsWith('/'),
+					distro: null,
+					ended: false,
+				});
+			}
+		}
 	} else if (event === 'SessionEnd') {
+		endClaudeRecord(tabId, p.session_id);
 		// The claude session ended; the PTY may keep going (the wrap's
 		// fallback shell) but there is no agent in it.
 		store.setClaudeSessionId(tabId, null);
@@ -1166,6 +1282,48 @@ export function applyAgentHook(p: AgentHookPayload | null | undefined): void {
 	} else if (ENDS_PROMPTS.has(event)) {
 		if (tab.permissionPending) setPermissionPending(tabId, false);
 	}
+}
+
+function endClaudeRecord(tabId: string, session: string | null | undefined): void {
+	const record = useTerminalStore.getState().tabs.find((t) => t.id === tabId)?.claudeRecord;
+	if (record && !record.ended && (!session || record.session === session)) {
+		useTerminalStore.getState().setClaudeRecord(tabId, { ...record, ended: true });
+	}
+}
+
+/** Which session began or ended in WSL, or in a terminal of `ikenga-server`, and where its record
+ *  is (`SessionPlace`, `iyke/hooks.rs`; `server/term_hooks.rs`).
+ *  Only that: not `claudeSessionId`, which would say that Ikenga hears all of this session. Its
+ *  requests for permission may never get here, and then nothing may type into it or take it for
+ *  one that Claude has left. */
+export function applySessionPlace(p: SessionPlace): void {
+	const { terminal, session, record } = p;
+	const tab = useTerminalStore.getState().tabs.find((t) => t.id === terminal);
+	if (!tab) return;
+	if (p.event === 'SessionEnd') endClaudeRecord(tab.id, session);
+	else if (p.event === 'SessionStart' && session && record && tab.status === 'running') {
+		useTerminalStore.getState().setClaudeRecord(tab.id, {
+			session,
+			path: record,
+			cwd: p.cwd ?? null,
+			wsl: p.wsl ?? true,
+			distro: p.distro ?? null,
+			ended: false,
+		});
+	}
+}
+
+/** Ask `ikenga-server` which session a terminal has. This page wasn't there when it began: it was
+ *  opened later, or on another device. */
+export async function askSessionPlace(tabId: string): Promise<void> {
+	const known = () => useTerminalStore.getState().tabs.find((t) => t.id === tabId)?.claudeRecord;
+	if (!isRemoteWebSession() || currentShare() !== null || known()) return;
+	const places = await termHooksPlaces().catch(() => null);
+	const place = places?.[tabId];
+	// It may have been heard meanwhile.
+	if (!place || known()) return;
+	applySessionPlace({ ...place, event: 'SessionStart' });
+	if (place.event === 'SessionEnd') applySessionPlace(place);
 }
 
 /** A request answered in the app is no longer up in its tab. One that merely
@@ -1191,6 +1349,9 @@ export function installAgentHookListener(): void {
 	).catch(() => {
 		agentHookListener = null;
 	});
+	void listen<Parameters<typeof applySessionPlace>[0]>('hooks://place', (event) =>
+		applySessionPlace(event.payload)
+	).catch(() => {});
 	void listen<{ requestId?: string; decision?: string }>('hooks://decision', (event) =>
 		agentHookDecided(event.payload?.requestId, event.payload?.decision)
 	).catch(() => {});

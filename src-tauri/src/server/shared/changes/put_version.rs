@@ -180,6 +180,10 @@ pub async fn beside(
     which: &Which,
     name: &str,
 ) -> Result<String, String> {
+    let words = |e: Fail| match e {
+        Fail::Refused(r) => r.message,
+        Fail::Error(e) => e,
+    };
     if name.is_empty() || name.contains(|c: char| matches!(c, '/' | '\\' | ':') || c.is_control()) {
         return Err("that can't be a file name".into());
     }
@@ -192,10 +196,7 @@ pub async fn beside(
     let _one = hold(&place.root).await;
     let bytes = bytes_of(place, path, from, which)
         .await
-        .map_err(|e| match e {
-            Fail::Refused(r) => r.message,
-            Fail::Error(e) => e,
-        })?;
+        .map_err(words)?;
     blocking(move || {
         let fail = |e: std::io::Error| format!("{rel}: {e}");
         if let Some(folder) = to.parent() {

@@ -41,20 +41,30 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Child;
 use tokio::sync::Mutex;
 
+mod spent;
 mod tool_policy;
 pub use tool_policy::{policy_from_args, ToolPolicy, CAPABILITIES, CAPABILITY_TOOL_POLICY};
+pub(crate) use spent::claude_billing;
+#[cfg_attr(not(feature = "desktop"), allow(unused_imports))]
+pub(crate) use spent::record_not_known;
+use spent::{
+    Spent, Starting, LIMIT_NOT_DETACHABLE_WARNING, OUT_OF_BUDGET, SHARED_KEY_NOT_DETACHABLE_WARNING,
+};
 use tool_policy::POLICY_ENGINE;
 
 use super::acp_mode::AcpSessionMode;
+use super::ai_account;
 use super::agents::WslLookup;
 use super::chi::{
     cache_get, pid_alive, read_output_file, resolve_output_path, ChiCacheRow, ChiRunResult,
     OutputFiles, RunOutputFile,
 };
 use super::chi_runner::{self, RunLiveness};
+use super::service_access;
 use super::wsl_health::WslHealth;
+use super::claude_launch::append_system_prompt_args;
 use super::claude_sessions::event::ChatEvent;
-use super::claude_sessions::stream_parser::StreamParser;
+use super::claude_sessions::stream_parser::{StreamParser, MAX_BUDGET};
 use crate::db::PaDb;
 use crate::engines::codex_pty::parser as codex_parser;
 use crate::executor::{ExecutorTier, PipedOpts, SpawnSpec, StdioMode};
@@ -379,6 +389,7 @@ pub(crate) async fn engine_installed(binary: &str) -> Option<bool> {
 /// * Daemon: `<data-dir>/ikenga.db` and `<data-dir>/chi-cache`, the
 ///   `AppState` runtime, the router home as the default cwd (the principal's
 ///   home under T1), output paths [`OutputFiles::InCacheDir`].
+#[derive(Clone)]
 pub(crate) struct ChiEnv {
     pub db: Arc<PaDb>,
     pub cache_dir: PathBuf,
@@ -1305,6 +1316,7 @@ pub(crate) async fn build_engine_command_with(
 /// [`build_engine_command_with`] plus an optional tool policy. With `None` the
 /// argv is exactly the policy-less one. With `Some`, the engine must be
 /// Claude Code: the policy's mode replaces `mode`, and its flags come last.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn build_engine_command_policy(
     resolver: &dyn EngineResolver,
     engine_id: &str,
@@ -1313,6 +1325,23 @@ pub(crate) async fn build_engine_command_policy(
     mode: Option<&str>,
     resume_id: Option<&str>,
     policy: Option<&ToolPolicy>,
+) -> Result<SpawnSpec, String> {
+    build_engine_command_budget(resolver, engine_id, cwd, model, mode, resume_id, policy, None)
+        .await
+}
+
+/// [`build_engine_command_policy`] plus what the run may spend (Claude Code
+/// only; no other engine can be told).
+#[allow(clippy::too_many_arguments)]
+async fn build_engine_command_budget(
+    resolver: &dyn EngineResolver,
+    engine_id: &str,
+    cwd: &str,
+    model: Option<&str>,
+    mode: Option<&str>,
+    resume_id: Option<&str>,
+    policy: Option<&ToolPolicy>,
+    budget_usd: Option<f64>,
 ) -> Result<SpawnSpec, String> {
     let s = |v: &str| v.to_string();
     if policy.is_some() && engine_id != POLICY_ENGINE {
@@ -1350,6 +1379,9 @@ pub(crate) async fn build_engine_command_policy(
             // when the run names no model; `iyke chi run --model` still wins.
             if let Some(m) = chi_claude_model(model) {
                 args.extend([s("--model"), m]);
+            }
+            if let Some(usd) = budget_usd {
+                args.extend([s("--max-budget-usd"), format!("{usd:.4}")]);
             }
             if let Some(p) = policy {
                 args.extend(p.claude_args());
@@ -1567,6 +1599,7 @@ async fn start_reader(
     engine: EngineChild,
     prompt: String,
     deny_prompts: bool,
+    spent: Option<Spent>,
 ) {
     let (child, stdin, stdout, stderr) = engine;
     let child = Arc::new(Mutex::new(child));
@@ -1578,6 +1611,7 @@ async fn start_reader(
     });
     env.runtime.insert(run_id, handle.clone()).await;
 
+    let env = env.clone();
     let db = env.db.clone();
     let runtime = env.runtime.clone();
     let run_id = run_id.to_string();
@@ -1605,6 +1639,7 @@ async fn start_reader(
             return;
         }
         drop(payload);
+        let mut total = None;
         match engine_id.as_str() {
             "antigravity-cli" => {
                 antigravity_one_off_task(
@@ -1659,7 +1694,7 @@ async fn start_reader(
                 .await
             }
             _ => {
-                claude_one_off_task(
+                total = claude_one_off_task(
                     db,
                     task_run_id,
                     output_path,
@@ -1669,8 +1704,11 @@ async fn start_reader(
                     stderr,
                     deny_prompts,
                 )
-                .await
+                .await;
             }
+        }
+        if let Some(spent) = spent {
+            spent.finish(&env, total).await;
         }
         // The run is over: drop its handle (and with it the `Child`, which
         // tokio then reaps) unless a resume has already replaced it.
@@ -1699,14 +1737,16 @@ fn is_truncated(output: &str) -> bool {
     output.len() > 100_000
 }
 
-/// Background task for a Claude Code one-off (its prompt envelope already
-/// written to stdin by [`start_reader`]). Reads `stdout`, writes partial
-/// output to `output_path`, and updates `chi_cache` as the run progresses.
 /// The error a toolPolicy run ends with when the engine asks for a decision.
 const POLICY_PROMPT_ERROR: &str =
     "toolPolicy run stopped: the engine asked for a permission or an answer, and a policy run \
      never waits for one";
 
+/// Background task for a Claude Code one-off (its prompt envelope already
+/// written to stdin by [`start_reader`]). Reads `stdout`, writes partial
+/// output to `output_path`, and updates `chi_cache` as the run progresses.
+/// Returns Claude's session and what that has cost by now, if it said.
+#[allow(clippy::too_many_arguments)]
 async fn claude_one_off_task(
     db: Arc<PaDb>,
     run_id: String,
@@ -1716,8 +1756,9 @@ async fn claude_one_off_task(
     stdout: tokio::process::ChildStdout,
     stderr: Option<tokio::process::ChildStderr>,
     deny_prompts: bool,
-) {
+) -> Option<(String, f64)> {
     let stderr_tail = log_stderr("claude", stderr);
+    let mut total_cost: Option<f64> = None;
 
     let mut parser = StreamParser::new();
     let mut reader = BufReader::new(stdout);
@@ -1763,9 +1804,14 @@ async fn claude_one_off_task(
                                 "producedBy": produced_by,
                             }));
                         }
-                        ChatEvent::Done { stop_reason: s, .. } => {
+                        ChatEvent::Done {
+                            stop_reason: s,
+                            total_cost_usd,
+                            ..
+                        } => {
                             saw_done = true;
                             stop_reason = s.clone();
+                            total_cost = total_cost_usd.or(total_cost);
                         }
                         // Any request (`permission`, or `can_use_tool` from
                         // claude 2.1.x) is one nobody will answer.
@@ -1816,6 +1862,8 @@ async fn claude_one_off_task(
     } else if saw_done {
         if stop_reason.as_deref() == Some("error") {
             ("failed", Some("claude reported stop_reason error"))
+        } else if stop_reason.as_deref() == Some(MAX_BUDGET) {
+            ("failed", Some(OUT_OF_BUDGET))
         } else {
             ("done", None)
         }
@@ -1856,6 +1904,7 @@ async fn claude_one_off_task(
     // Reap the child so the OS handle is released.
     let mut child = child.lock().await;
     let _ = child.try_wait();
+    external_id.zip(total_cost)
 }
 
 async fn antigravity_one_off_task(
@@ -2275,6 +2324,22 @@ async fn refuse_hosted(db: &PaDb, what: &str, id: &str) -> Result<(), String> {
     }
 }
 
+/// `cmd` with its ways through the server: for one on a shared key, and
+/// to GitHub.
+async fn through(spent: Option<&mut Spent>, engine_id: &str, mut cmd: SpawnSpec) -> SpawnSpec {
+    let Some(spent) = spent else { return cmd };
+    if let Some(gateway) = spent.gateway() {
+        gateway.set(&mut cmd);
+    }
+    if let Some(github) = spent.to_github().await {
+        github.set(&mut cmd);
+        if engine_id == "claude-code" {
+            cmd.args(append_system_prompt_args(Some(service_access::NOTE)));
+        }
+    }
+    cmd
+}
+
 /// `chi_run`: insert the row, then start the engine — in-process engine,
 /// detached chi-runner (`persistent`), or an in-process child — and return
 /// the run id immediately. `owner` tags the row (`cli`, `comment`, a seat).
@@ -2301,9 +2366,33 @@ pub(crate) async fn spawn_run(
     env.ensure_cache_dir()?;
     let run_id = uuid::Uuid::new_v4().to_string();
     let output_path = env.run_output_path(&run_id);
+    let cwd = env.run_cwd(opts.cwd.as_deref());
+    // One that a spending limit is in the way of leaves no row either.
+    let run = Starting {
+        run_id: &run_id,
+        engine: &opts.engine_id,
+        model: opts.model.as_deref(),
+        cwd: &cwd,
+        resumes: opts.resume_session_id.as_deref(),
+    };
+    // An engine in this process says itself that it ran.
+    let mut spent = Spent::ask(env, run)
+        .await?
+        .filter(|_| !engines.handles(&opts.engine_id));
+    let budget = spent.as_ref().and_then(Spent::budget);
+    let gateway = spent.as_ref().and_then(Spent::gateway);
 
     // Initial one-off TTL is 1 hour; long-lived sessions will refresh this.
     cache_insert(&env.db, &run_id, &opts, &output_path, owner).await?;
+    if let Some(account) = spent.as_ref().and_then(Spent::account) {
+        // A resume goes on with it, so it doesn't start without this.
+        if let Err(e) = ai_account::keep(&env.db, &run_id, account).await {
+            cache_update_done(&env.db, &run_id, "failed", Some(&e), false, None)
+                .await
+                .ok();
+            return Err(e);
+        }
+    }
     if let Some(policy) = &opts.tool_policy {
         // Stored before anything can start, so a resume always finds it. If it
         // cannot be stored the run does not start.
@@ -2314,8 +2403,6 @@ pub(crate) async fn spawn_run(
             return Err(e);
         }
     }
-
-    let cwd = env.run_cwd(opts.cwd.as_deref());
 
     // ── CLI-less (in-process) engine path ────────────────────────────────────
     // `openrouter` has no CLI to spawn — the adapter IS the HTTP client
@@ -2341,6 +2428,18 @@ pub(crate) async fn spawn_run(
             "chi run {run_id}: {POLICY_NOT_DETACHABLE_WARNING}"
         );
         fallback_warning = Some(POLICY_NOT_DETACHABLE_WARNING.to_string());
+    } else if opts.persistent && budget.is_some() {
+        tracing::warn!(
+            target: "ikenga::chi",
+            "chi run {run_id}: {LIMIT_NOT_DETACHABLE_WARNING}"
+        );
+        fallback_warning = Some(LIMIT_NOT_DETACHABLE_WARNING.to_string());
+    } else if opts.persistent && gateway.is_some() {
+        tracing::warn!(
+            target: "ikenga::chi",
+            "chi run {run_id}: {SHARED_KEY_NOT_DETACHABLE_WARNING}"
+        );
+        fallback_warning = Some(SHARED_KEY_NOT_DETACHABLE_WARNING.to_string());
     } else if opts.persistent && !RUNNER_STDIN_ENGINES.contains(&opts.engine_id.as_str()) {
         let warning = not_detachable_warning(&opts.engine_id);
         tracing::warn!(target: "ikenga::chi", "chi run {run_id}: {warning}");
@@ -2397,6 +2496,10 @@ pub(crate) async fn spawn_run(
                 // desktop installs its sweep at boot (so this is a no-op
                 // there); the daemon starts it on its first detached run.
                 ensure_detached_sweep(env.db.clone(), env.cache_dir.clone());
+                if let Some(spent) = spent {
+                    // The runner doesn't pass on what it cost.
+                    spent.finish(env, None).await;
+                }
                 return Ok(ChiRunResult {
                     run_id,
                     status: "running".to_string(),
@@ -2414,7 +2517,7 @@ pub(crate) async fn spawn_run(
     }
 
     // ── In-process (non-persistent) path ─────────────────────────────────────
-    let cmd = build_engine_command_policy(
+    let cmd = build_engine_command_budget(
         &env.reporting_resolver(),
         &opts.engine_id,
         &cwd,
@@ -2422,8 +2525,13 @@ pub(crate) async fn spawn_run(
         opts.mode.as_deref(),
         opts.resume_session_id.as_deref(),
         opts.tool_policy.as_ref(),
+        budget,
     )
     .await;
+    let cmd = match cmd {
+        Ok(cmd) => Ok(through(spent.as_mut(), &opts.engine_id, cmd).await),
+        Err(e) => Err(e),
+    };
     let engine = spawn_engine_or_fail(&env.db, &run_id, cmd).await?;
     cache_update_status(&env.db, &run_id, "running", None).await?;
     start_reader(
@@ -2434,6 +2542,7 @@ pub(crate) async fn spawn_run(
         engine,
         opts.prompt.clone(),
         opts.tool_policy.is_some(),
+        spent,
     )
     .await;
 
@@ -2502,6 +2611,14 @@ pub(crate) async fn resume_run(
 
     // ── CLI-less (in-process) engine path ────────────────────────────────────
     if engines.handles(&row.engine_id) {
+        let run = Starting {
+            run_id: &run_id,
+            engine: &row.engine_id,
+            model: row.model.as_deref(),
+            cwd: &env.run_cwd(row.cwd.as_deref()),
+            resumes: row.external_id.as_deref(),
+        };
+        Spent::ask(env, run).await?;
         return engines.resume(env, row, output_path, prompt).await;
     }
 
@@ -2510,10 +2627,20 @@ pub(crate) async fn resume_run(
         .clone()
         .ok_or_else(|| format!("chi run {run_id} has no engine session id to resume against"))?;
 
+    let cwd = env.run_cwd(row.cwd.as_deref());
+    // Before the row changes: a refused turn never was.
+    let run = Starting {
+        run_id: &run_id,
+        engine: &row.engine_id,
+        model: row.model.as_deref(),
+        cwd: &cwd,
+        resumes: Some(&resume_id),
+    };
+    let mut spent = Spent::ask(env, run).await?;
+
     cache_update_status(&env.db, &run_id, "running", None).await?;
 
-    let cwd = env.run_cwd(row.cwd.as_deref());
-    let cmd = build_engine_command_policy(
+    let cmd = build_engine_command_budget(
         &env.reporting_resolver(),
         &row.engine_id,
         &cwd,
@@ -2521,8 +2648,13 @@ pub(crate) async fn resume_run(
         row.mode.as_deref(),
         Some(&resume_id),
         policy.as_ref(),
+        spent.as_ref().and_then(Spent::budget),
     )
     .await;
+    let cmd = match cmd {
+        Ok(cmd) => Ok(through(spent.as_mut(), &row.engine_id, cmd).await),
+        Err(e) => Err(e),
+    };
     let engine = spawn_engine_or_fail(&env.db, &run_id, cmd).await?;
     start_reader(
         env,
@@ -2532,6 +2664,7 @@ pub(crate) async fn resume_run(
         engine,
         prompt,
         policy.is_some(),
+        spent,
     )
     .await;
 

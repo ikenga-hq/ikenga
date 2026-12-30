@@ -74,3 +74,19 @@ it('a hand-edited non-boolean `hidden` is ignored rather than hiding the section
 		{ id: 'files', source: 'shell', order: 0, collapsed: false },
 	]);
 });
+
+it('the same sections, in the same order, as the server has for someone new and for someone who was here', async () => {
+	const { createDefaultExplorerSections, createEarlierExplorerSections } = await import(
+		'./shell-store'
+	);
+	const { readFileSync } = await import('node:fs');
+	const rust = readFileSync('src-tauri/src/server/shared/settings/schema.rs', 'utf8');
+	const listed = (name: string) => {
+		const body = rust.split(`const ${name}: [(&str, bool); 8] = [`)[1]?.split('];')[0] ?? '';
+		return [...body.matchAll(/\("([^"]+)", (true|false)\)/g)].map(([, id, c]) => [id, c === 'true']);
+	};
+	const own = (sections: { id: string; collapsed: boolean }[]) =>
+		sections.map((s) => [s.id, s.collapsed]);
+	expect(own(createDefaultExplorerSections())).toEqual(listed('SECTIONS'));
+	expect(own(createEarlierExplorerSections())).toEqual(listed('SECTIONS_BEFORE'));
+});

@@ -168,6 +168,15 @@ pub(super) async fn restore(
     respond("changes_restore", r)
 }
 
+pub(super) async fn leave_interrupted(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let copy: String = targ(args, &["copy"])?;
+        changes::leave_interrupted(&place(state, args).await?, &copy).await
+    }
+    .await;
+    respond("changes_leave_interrupted", r)
+}
+
 pub(super) async fn start_tracking(state: &AppState, args: &Value) -> RpcResponse {
     let r = async { changes::start_tracking(&place(state, args).await?).await }.await;
     respond("changes_start_tracking", r)

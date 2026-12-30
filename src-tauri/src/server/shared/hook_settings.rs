@@ -130,7 +130,7 @@ pub struct Wiring<'a> {
 }
 
 /// POSIX single-quote escape: wrap in `'…'`, replace each `'` with `'\''`.
-fn sh_quote(s: &str) -> String {
+pub(crate) fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 

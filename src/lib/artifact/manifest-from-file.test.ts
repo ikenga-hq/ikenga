@@ -84,7 +84,7 @@ describe('readManifestPreview', () => {
 	it('returns the parsed preview on a happy path', async () => {
 		const html = `<script id="ikenga-manifest">{"id":"hello","name":"Hello"}</script>`;
 		vi.mocked(fsRead).mockResolvedValueOnce({
-			bytes: Array.from(new TextEncoder().encode(html)),
+			bytes: new TextEncoder().encode(html),
 			mime: 'text/html',
 		});
 		const preview = await readManifestPreview('/tmp/x.html');
@@ -99,7 +99,7 @@ describe('readManifestPreview', () => {
 
 	it('returns null when the file has no manifest tag', async () => {
 		vi.mocked(fsRead).mockResolvedValueOnce({
-			bytes: Array.from(new TextEncoder().encode('<p>plain html</p>')),
+			bytes: new TextEncoder().encode('<p>plain html</p>'),
 			mime: 'text/html',
 		});
 		expect(await readManifestPreview('/tmp/plain.html')).toBeNull();
@@ -108,7 +108,7 @@ describe('readManifestPreview', () => {
 	it('handles non-UTF8-clean bytes without throwing', async () => {
 		// Garbage byte 0xff — TextDecoder with fatal:false replaces it.
 		vi.mocked(fsRead).mockResolvedValueOnce({
-			bytes: [0xff, 0xfe, 0x00],
+			bytes: Uint8Array.of(0xff, 0xfe, 0x00),
 			mime: 'application/octet-stream',
 		});
 		expect(await readManifestPreview('/tmp/binary')).toBeNull();

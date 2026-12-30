@@ -10,7 +10,7 @@
 // phone) focus goes to the list, never to the next row, so an "A" meant for
 // one request can't land on another.
 
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronLeft } from 'lucide-react';
 import {
 	type KeyboardEvent as ReactKeyboardEvent,
@@ -33,6 +33,7 @@ import {
 	groupNotificationsByDay,
 	notificationsListQueryOptions,
 } from '@/lib/queries/notifications';
+import { invalidateSpending } from '@/lib/queries/spending';
 import { formatClock } from '@/lib/relative-time';
 import { useShellStore } from '@/lib/shell/shell-store';
 import type { NotificationRow } from '@/lib/tauri-cmd';
@@ -89,6 +90,7 @@ function EarlierToday({ now }: { now: number }) {
 
 /** `onClose(false)` leaves focus alone: the panel closed by opening something. */
 export function NeedsYouPanel({ onClose }: { onClose: (restoreFocus: boolean) => void }) {
+	const qc = useQueryClient();
 	const needs = useNeedsYou();
 	const answers = useAnswers(needs);
 	const now = useNow(5_000);
@@ -165,6 +167,8 @@ export function NeedsYouPanel({ onClose }: { onClose: (restoreFocus: boolean) =>
 	function onKeyDown(e: ReactKeyboardEvent<HTMLDivElement>) {
 		if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
 		const target = e.target as HTMLElement;
+		// Typing an amount: every key belongs to the box.
+		if (target.closest('input')) return;
 		const onRow = target.closest<HTMLElement>('[data-needs-you-row]');
 		const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
 		if (step || e.key === 'Home' || e.key === 'End') {
@@ -306,6 +310,7 @@ export function NeedsYouPanel({ onClose }: { onClose: (restoreFocus: boolean) =>
 								outcome={answers.outcomeOf(row)}
 								over={answers.isOver(row)}
 								onAct={(id) => act(row, id)}
+								onAnswered={() => void invalidateSpending(qc)}
 								onFocus={() => {
 									focusedRow.current = row.id;
 									setSelectedId(row.id);
@@ -332,8 +337,12 @@ export function NeedsYouPanel({ onClose }: { onClose: (restoreFocus: boolean) =>
 				{rows.length > 0 && (
 					<>
 						<KeyHint keys="↑ ↓" does="Move" />
-						<KeyHint keys="A" does="Allow" />
-						<KeyHint keys="D" does="Deny" />
+						{rows.some((r) => buttonsFor(r).some((b) => b.id === 'allow')) && (
+							<>
+								<KeyHint keys="A" does="Allow" />
+								<KeyHint keys="D" does="Deny" />
+							</>
+						)}
 						<KeyHint keys="↵" does="Open" />
 					</>
 				)}

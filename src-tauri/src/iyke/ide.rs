@@ -184,9 +184,10 @@ fn process_is_alive(pid: u32) -> bool {
 }
 
 #[cfg(not(unix))]
-fn process_is_alive(_pid: u32) -> bool {
-    // Conservative on non-unix: never reap, rather than reap a live lock.
-    true
+fn process_is_alive(pid: u32) -> bool {
+    use crate::server::shared::chi_liveness::{probe_pid, PidProbe};
+    // Whatever has the number now: only one that nobody has is dead.
+    probe_pid(pid, "") != PidProbe::Dead
 }
 
 /// Post route handler: POST /iyke/ide/open_file
@@ -299,14 +300,31 @@ mod tests {
             fs::write(ide_dir.join(name), body.to_string()).expect("write");
         };
 
-        // pid 1 is init: alive, and never us.
-        write("1.lock", IDE_NAME, 1);
+        // Alive, and never us: init, and on Windows a program that waits for a key.
+        #[cfg(unix)]
+        let alive = 1;
+        #[cfg(windows)]
+        let mut waiting = std::process::Command::new("cmd")
+            .args(["/c", "pause"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("cmd");
+        #[cfg(windows)]
+        let alive = waiting.id();
+        write("1.lock", IDE_NAME, alive);
         write("2.lock", "Devin", 999_999_998);
         write("3.lock", IDE_NAME, 999_999_999);
         write("4.lock", IDE_NAME, std::process::id());
         fs::write(ide_dir.join("notalock.txt"), "x").expect("write");
 
-        assert_eq!(reap_stale_locks(tmp.path()), 1, "only the dead Ikenga lock");
+        let reaped = reap_stale_locks(tmp.path());
+        #[cfg(windows)]
+        {
+            let _ = waiting.kill();
+            let _ = waiting.wait();
+        }
+        assert_eq!(reaped, 1, "only the dead Ikenga lock");
 
         assert!(ide_dir.join("1.lock").exists(), "a live Ikenga lock stays");
         assert!(

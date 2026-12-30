@@ -463,13 +463,13 @@ describe('EditableTextFrame — validation (F1)', () => {
 		const ed = await startEditing();
 		type(ed, '{"a": 1,}');
 		fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-		await screen.findByText(/Invalid JSON/);
+		await screen.findByText(/Not saved: line/);
 		expect(fsWriteText).not.toHaveBeenCalled();
 		// Fixing it lets the save through.
 		type(ed, '{"a": 2}');
 		fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 		await waitFor(() => expect(fsWriteText).toHaveBeenCalledTimes(1));
-		expect(screen.queryByText(/Invalid JSON/)).toBeNull();
+		expect(screen.queryByText(/Not saved: line/)).toBeNull();
 	});
 
 	it('invalid YAML blocks the save and offers Go to line', async () => {
@@ -478,7 +478,7 @@ describe('EditableTextFrame — validation (F1)', () => {
 		const ed = await startEditing();
 		type(ed, 'a: 1\nb: [1, 2\nc: 3\n');
 		fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-		await screen.findByText(/Invalid YAML/);
+		await screen.findByText(/has to be valid YAML/);
 		expect(screen.getByRole('button', { name: /Go to line/ })).toBeTruthy();
 		expect(fsWriteText).not.toHaveBeenCalled();
 	});
@@ -489,7 +489,7 @@ describe('EditableTextFrame — validation (F1)', () => {
 		const ed = await startEditing();
 		type(ed, 'a = 1\nb = [1,\nc');
 		fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-		await screen.findByText(/Invalid TOML/);
+		await screen.findByText(/has to be valid TOML/);
 		expect(fsWriteText).not.toHaveBeenCalled();
 	});
 
@@ -557,7 +557,7 @@ describe('EditableTextFrame — unsaved edits survive an unmount', () => {
 
 // Regression: a stashed draft was only taken back on the success path, so a
 // file that had been moved, trashed or made uneditable while the tab was in
-// the background showed "Couldn't read this file" (or a read-only view) while
+// the background showed "Couldn’t read this file" (or a read-only view) while
 // the draft sat unseen in the store — and the next unmount deleted it.
 describe('EditableTextFrame — a stashed draft whose file changed shape', () => {
 	async function stashDraft(path: string, draft: string) {
@@ -578,7 +578,7 @@ describe('EditableTextFrame — a stashed draft whose file changed shape', () =>
 		const ed = (await screen.findByLabelText('File source')) as HTMLTextAreaElement;
 		expect(ed.value).toBe('mine');
 		expect(screen.getByText(/moved or deleted/)).toBeTruthy();
-		expect(screen.queryByText(/Couldn't read this file/)).toBeNull();
+		expect(screen.queryByText(/Couldn’t read this file/)).toBeNull();
 		fireEvent.click(screen.getByRole('button', { name: /Save it again/ }));
 		await waitFor(() => expect(fsWriteText).toHaveBeenCalledTimes(1));
 		expect(diskText('/w/plan.md')).toBe('mine');
@@ -684,7 +684,7 @@ describe('EditableTextFrame — bytes that turn uneditable while open', () => {
 		// Back in View, showing the lossy text for display only.
 		await waitFor(() => expect(screen.queryByLabelText('File source')).toBeNull());
 		expect(ed.isConnected).toBe(false);
-		expect(screen.getByTestId('view').textContent).toBe('caf�\n');
+		expect(screen.getByTestId('view').textContent).toBe('café\n');
 		const edit = screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement;
 		expect(edit.disabled).toBe(true);
 		expect(screen.getByText(/not valid UTF-8/)).toBeTruthy();
@@ -1015,7 +1015,7 @@ describe('EditableTextFrame — Cancel / Discard reload the file', () => {
 		fireEvent.click(button('Save'));
 		await screen.findByText(/moved or deleted/);
 		fireEvent.click(button(/Discard my changes/));
-		await screen.findByText(/Couldn't read this file/);
+		await screen.findByText(/Couldn’t read this file/);
 		expect(screen.queryByTestId('view')).toBeNull();
 		expect(fsWriteText).not.toHaveBeenCalled();
 	});
@@ -1045,7 +1045,7 @@ describe('EditableTextFrame — Cancel / Discard reload the file', () => {
 		fireEvent.click(button('Cancel'));
 		await waitFor(() => expect(button('Edit').disabled).toBe(true));
 		expect(screen.getByText(/not valid UTF-8/)).toBeTruthy();
-		expect(screen.getByTestId('view').textContent).toBe('caf�\n');
+		expect(screen.getByTestId('view').textContent).toBe('café\n');
 		expect(fsWriteText).not.toHaveBeenCalled();
 		expect(Array.from(h.disk.get('/w/c.txt') ?? [])).toEqual(Array.from(LATIN1));
 	});

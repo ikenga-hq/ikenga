@@ -56,6 +56,7 @@ use crate::server::shared::claude_config::{
 use crate::server::shared::engine_layout::{
     engine_layout_by_id, ConfigFormat, EngineId, KindLayout, Mechanism, PrimitiveKind,
 };
+use crate::server::shared::links::{put_over_link, remove_link};
 use crate::server::shared::projects::get_project;
 // `requires` is declared on the pkg manifest (pkg::manifest) and carried,
 // compiled, on the store registry entry. Reuse the one canonical struct so the
@@ -499,8 +500,8 @@ fn atomic_copy_dir_checked(src: &Path, dst: &Path, check: EntryCheck<'_>) -> Res
         e
     })?;
     // If a dest already exists, swap it out of the way then drop it — keeps the
-    // window where neither exists as small as a rename.
-    if dst.exists() {
+    // window where neither exists as small as a rename. A dead link is there too.
+    if std::fs::symlink_metadata(dst).is_ok() {
         let old = temp_sibling(dst);
         std::fs::rename(dst, &old).map_err(|e| format!("stage-out {}: {e}", dst.display()))?;
         let res = std::fs::rename(&tmp, dst);
@@ -566,10 +567,7 @@ fn write_then_sync(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 /// A uniquely-named sibling temp path for atomic rename staging.
 fn temp_sibling(dst: &Path) -> PathBuf {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let nonce = uuid::Uuid::new_v4().simple();
     let name = dst
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -579,8 +577,7 @@ fn temp_sibling(dst: &Path) -> PathBuf {
 }
 
 /// Remove a scope-local primitive (file, dir, or symlink). For a symlink we
-/// only drop the link — `remove_file`/`remove_dir_all` both delete the link
-/// node itself, never following into the store target. Idempotent on absence.
+/// only drop the link, never following into the store target. Idempotent on absence.
 fn remove_primitive(path: &Path, kind: Kind) -> Result<(), String> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(m) => m,
@@ -588,10 +585,7 @@ fn remove_primitive(path: &Path, kind: Kind) -> Result<(), String> {
         Err(e) => return Err(format!("lstat {}: {e}", path.display())),
     };
     if meta.file_type().is_symlink() {
-        // A symlink node is removed with remove_file on every platform,
-        // including when it points at a directory — this never recurses into
-        // the store target.
-        std::fs::remove_file(path).map_err(|e| format!("unlink {}: {e}", path.display()))
+        remove_link(path).map_err(|e| format!("unlink {}: {e}", path.display()))
     } else if kind.is_dir_primitive() {
         std::fs::remove_dir_all(path).map_err(|e| format!("rmdir {}: {e}", path.display()))
     } else {
@@ -688,7 +682,7 @@ fn same_tree_bytes(src: &Path, copy: &Path) -> bool {
 /// dependents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeleteVerdict {
-    /// `path` is a symlink — unlinking one placement is always safe (`remove_file`
+    /// `path` is a symlink — unlinking one placement is always safe (`remove_link`
     /// never follows into the master).
     UnlinkPlacement,
     /// `path` is a vault-managed master with zero live dependents — safe to
@@ -833,10 +827,10 @@ fn make_symlink(target: &Path, link: &Path) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
     }
     let tmp = temp_sibling(link);
-    let _ = std::fs::remove_file(&tmp);
+    let _ = remove_link(&tmp);
     symlink_impl(target, &tmp)?;
-    std::fs::rename(&tmp, link).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
+    put_over_link(&tmp, link, &temp_sibling(link)).map_err(|e| {
+        let _ = remove_link(&tmp);
         format!("rename link {} -> {}: {e}", tmp.display(), link.display())
     })
 }
@@ -1051,6 +1045,12 @@ fn is_enabled_in(scope_claude: &Path, store: &Path, kind: Kind, name: &str) -> b
     let Ok(p) = scope_path_for(scope_claude, kind, name) else {
         return false;
     };
+    // The store is the person's own, and no project's link to another computer leads into it.
+    // Before the first look: that follows every link on the way but the last.
+    let own = scope_claude.parent().unwrap_or(scope_claude);
+    if super::win_path::leaves_project(&p, own) {
+        return false;
+    }
     // Must exist as a symlink pointing into the store.
     let Ok(meta) = std::fs::symlink_metadata(&p) else {
         return false;
@@ -3755,14 +3755,12 @@ pub(crate) async fn oba_relink_dependents_in(
         .collect())
 }
 
-/// Unlink a single dependent placement by absolute path: `remove_file` iff it
-/// is a symlink, refuse otherwise (we never delete a real file/dir this way —
+/// Unlink a single dependent placement by absolute path, iff it is a symlink; refuse otherwise (we never delete a real file/dir this way —
 /// that path is the safe-delete guard's job). Idempotent on a missing path.
 pub(crate) fn unlink_placement(path: &Path) -> Result<bool, String> {
     match std::fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => {
-            std::fs::remove_file(path)
-                .map_err(|e| format!("remove_file {}: {e}", path.display()))?;
+            remove_link(path).map_err(|e| format!("unlink {}: {e}", path.display()))?;
             Ok(true)
         }
         Ok(_) => Err(format!(
@@ -3775,7 +3773,7 @@ pub(crate) fn unlink_placement(path: &Path) -> Result<bool, String> {
 }
 
 /// WP-06: unlink one dependent placement (a symlink) by absolute path. Always
-/// safe — `remove_file` never recurses into the master. Refuses a non-symlink.
+/// safe: the link goes, never what it leads to. Refuses a non-symlink.
 /// Confined, the path must also be a placement directly inside a known scope's
 /// dependents-scan dir ([`Bounds::placement`]). `db` as for relink.
 pub(crate) async fn oba_unlink_one_in(
@@ -3898,6 +3896,8 @@ pub(crate) async fn oba_backfill_registry_in(v: &Vault<'_>, db: &PaDb) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::server::shared::links::is_link;
 
     // ─── G-SCHEMA (WP-01) — registry provenance contract ─────────────────────
 
@@ -4183,6 +4183,20 @@ mod tests {
         std::fs::create_dir_all(&real).unwrap();
         assert!(relink_one(&real, &master_b).is_err(), "refuses non-symlink");
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_is_copied_over_a_dead_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(src.join("SKILL.md"), "x").unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("nowhere"), &dst).unwrap();
+        atomic_copy_dir(&src, &dst).unwrap();
+        assert!(!is_link(&dst) && dst.join("SKILL.md").exists());
+        // Nothing of it is left beside.
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 2);
     }
 
     #[test]
@@ -4887,7 +4901,12 @@ mod tests {
         )
         .unwrap();
         let dest = PathBuf::from(&m.path);
-        std::fs::remove_file(&dest).unwrap();
+        // A link to a folder: Windows takes it away as a folder.
+        if cfg!(windows) {
+            std::fs::remove_dir(&dest).unwrap();
+        } else {
+            std::fs::remove_file(&dest).unwrap();
+        }
         std::fs::create_dir_all(&dest).unwrap();
         std::fs::write(dest.join("SKILL.md"), "mine").unwrap();
 
@@ -5688,8 +5707,8 @@ mod tests {
         assert_eq!(m_phase1.kind, m_wp23.kind);
         assert_eq!(m_phase1.name, m_wp23.name);
         assert_eq!(m_phase1.scope, m_wp23.scope);
-        assert!(m_phase1.path.ends_with(".claude/agents/shared.md"));
-        assert!(m_wp23.path.ends_with(".claude/agents/shared.md"));
+        assert!(Path::new(&m_phase1.path).ends_with(".claude/agents/shared.md"));
+        assert!(Path::new(&m_wp23.path).ends_with(".claude/agents/shared.md"));
 
         // Both produced a symlink resolving into their store.
         for (link, store) in [(&m_phase1.path, &store1), (&m_wp23.path, &store2)] {

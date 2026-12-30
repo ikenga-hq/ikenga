@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const cmd = vi.hoisted(() => ({
@@ -7,6 +7,9 @@ const cmd = vi.hoisted(() => ({
 	projectGetActive: vi.fn(),
 	sessionCreate: vi.fn(),
 	sessionDelete: vi.fn(),
+	aiAccounts: vi.fn(),
+	sessionModels: vi.fn(),
+	spendingOverview: vi.fn(),
 }));
 const outside = vi.hoisted(() => ({ settings: vi.fn(), access: vi.fn() }));
 vi.mock('@/lib/tauri-cmd', async (original) => ({
@@ -51,6 +54,8 @@ vi.mock('@/lib/transport/chat-client', () => ({
 	},
 }));
 
+import { findModel } from '@/lib/model-catalog';
+import { queryClient } from '@/lib/query-client';
 import { clearDraft, getDraft, NEW } from './drafts';
 import { NewConversation } from './new-conversation';
 
@@ -61,7 +66,41 @@ const access = (caps: string[], tier = 'full') => ({
 	credential: { via: 'device', tier },
 });
 
+const none = { shared: null, me: { default: 'own', may_use_shared: false } };
+/** One shared key, for `provider`. */
+const accounts = (me: object = {}, key: object = {}, provider = 'anthropic') => ({
+	available: true,
+	can_manage: false,
+	providers: {
+		anthropic: none,
+		openai: none,
+		openrouter: none,
+		[provider]: {
+			shared: {
+				name: 'Kola Studio',
+				last4: '4Q7A',
+				use: { kind: 'everyone' },
+				state: 'working',
+				...key,
+			},
+			me: { default: 'shared', may_use_shared: true, ...me },
+		},
+	},
+	people: [],
+	agents: [],
+});
+
 beforeEach(() => {
+	queryClient.clear();
+	cmd.aiAccounts.mockReset().mockResolvedValue({
+		...accounts(),
+		available: false,
+		providers: { anthropic: none, openai: none, openrouter: none },
+	});
+	cmd.spendingOverview.mockReset().mockResolvedValue({
+		me: 'nkem',
+		people: [{ id: 'nkem', limit_usd: 80, extra_usd: 0, spent_usd: 12.05 }],
+	});
 	wire.sent = [];
 	wire.reply = { type: 'ack' };
 	cmd.detectAgents.mockResolvedValue([claude, { ...claude, id: 'codex' }]);
@@ -201,6 +240,66 @@ describe('NewConversation', () => {
 		expect(select('Engine').value).toBe('claude-code');
 	});
 
+	describe('starts as the settings say', () => {
+		const usual = (engines: object) =>
+			outside.settings.mockResolvedValue({
+				personal: { workspace: { conversations: true }, engines },
+			});
+		const signedIn = { ...access(['dispatch', 'approve']), credential: { via: 'session' } };
+		const skips = { claudeConversationMode: 'bypassPermissions' };
+		const sent = () => cmd.sessionCreate.mock.calls[0]?.[0];
+
+		it('with that model and mode, for Claude only', async () => {
+			cmd.detectAgents.mockResolvedValue([claude, { ...claude, id: 'codex' }]);
+			usual({ claudeModel: 'opus', claudeConversationMode: 'acceptEdits' });
+			await open();
+			expect(screen.getByRole('button', { name: /Opus.*mode Accept edits/ })).toBeTruthy();
+			fireEvent.change(select('Engine'), { target: { value: 'codex' } });
+			expect(screen.getByRole('button', { name: /mode Ask first/ })).toBeTruthy();
+			fireEvent.change(select('Engine'), { target: { value: 'claude-code' } });
+			write('Fix it');
+			await start();
+			expect(sent()).toMatchObject({ mode: 'auto', model: findModel('opus')?.id });
+		});
+
+		it('says that it skips everything, has the way back, and only a person starts it', async () => {
+			usual(skips);
+			outside.access.mockResolvedValue(signedIn);
+			await open();
+			expect(screen.getByRole('note').textContent).toContain('without asking, as you set');
+			const button = screen.getByRole('button', { name: 'Start' });
+			expect(button.closest('[data-person-only]')).not.toBeNull();
+			write('Fix it');
+			// A script's key press.
+			await act(
+				async () => void fireEvent.keyDown(screen.getByLabelText(/First message/), { key: 'Enter' })
+			);
+			expect(sent()).toBeUndefined();
+			fireEvent.click(screen.getByRole('button', { name: 'Ask first' }));
+			expect(screen.queryByRole('note')).toBeNull();
+			await start();
+			expect(sent().mode).toBe('default');
+		});
+
+		it('but asks first on a linked phone, and says why', async () => {
+			usual(skips);
+			await open();
+			expect(screen.getByRole('note').textContent).toContain('Asks first here');
+			write('Fix it');
+			await start();
+			expect(sent().mode).toBe('default');
+		});
+
+		it('and waits until it is known who asks', async () => {
+			usual(skips);
+			outside.access.mockReturnValue(new Promise(() => {}));
+			await open();
+			write('Fix it');
+			await start();
+			expect(sent()).toBeUndefined();
+		});
+	});
+
 	it('a looser mode needs permission to approve', async () => {
 		outside.access.mockResolvedValue(access(['dispatch'], 'dispatch'));
 		await open();
@@ -215,5 +314,105 @@ describe('NewConversation', () => {
 		await open();
 		expect(screen.getByText(/This device is set to Watch/)).toBeTruthy();
 		expect(screen.queryByRole('button', { name: 'Start' })).toBeNull();
+	});
+
+	it('says nothing of accounts where there is no shared key', async () => {
+		await open();
+		expect(screen.queryByLabelText('Runs on', { exact: false })).toBeNull();
+		write('Hi');
+		await start();
+		expect(cmd.sessionCreate.mock.calls[0][0]).not.toHaveProperty('account');
+	});
+
+	it('starts on the person’s default, and on the other one when they choose it', async () => {
+		cmd.aiAccounts.mockResolvedValue(accounts());
+		await open();
+		await screen.findByLabelText('Runs on', { exact: false });
+		expect(select('Runs on').value).toBe('shared');
+		expect(await screen.findByText('You have $67.95 left of your limit this month.')).toBeTruthy();
+		fireEvent.change(select('Runs on'), { target: { value: 'own' } });
+		expect(screen.getByText(/isn’t counted towards a limit here/)).toBeTruthy();
+		write('Hi');
+		await start();
+		expect(cmd.sessionCreate).toHaveBeenCalledWith(expect.objectContaining({ account: 'own' }));
+	});
+
+	it('asks only where that engine has a shared key', async () => {
+		cmd.aiAccounts.mockResolvedValue(accounts());
+		await open();
+		fireEvent.change(select('Engine'), { target: { value: 'codex' } });
+		expect(screen.queryByLabelText('Runs on', { exact: false })).toBeNull();
+		write('Hi');
+		await start();
+		expect(cmd.sessionCreate.mock.calls[0][0]).not.toHaveProperty('account');
+	});
+
+	it('runs Codex on the shared OpenAI key, without a sign-in there', async () => {
+		cmd.detectAgents.mockResolvedValue([claude, { ...claude, id: 'codex', authed: false }]);
+		cmd.aiAccounts.mockResolvedValue(accounts({}, {}, 'openai'));
+		await open();
+		await waitFor(() => expect(select('Engine').options).toHaveLength(2));
+		expect(screen.queryByLabelText('Runs on', { exact: false })).toBeNull();
+		fireEvent.change(select('Engine'), { target: { value: 'codex' } });
+		expect(select('Runs on').value).toBe('shared');
+		fireEvent.change(select('Runs on'), { target: { value: 'own' } });
+		expect(screen.getAllByText(/You’re not signed in to Codex here/).length).toBeGreaterThan(0);
+		fireEvent.change(select('Runs on'), { target: { value: 'shared' } });
+		write('Hi');
+		await start();
+		expect(cmd.sessionCreate).toHaveBeenCalledWith(
+			expect.objectContaining({ engineId: 'codex', account: 'shared' })
+		);
+	});
+
+	it('asks OpenCode for the models of the account it will run on, and keeps none of the other’s', async () => {
+		cmd.detectAgents.mockResolvedValue([{ ...claude, id: 'opencode' }]);
+		cmd.aiAccounts.mockResolvedValue(accounts({ default: 'own' }, {}, 'openrouter'));
+		cmd.sessionModels.mockImplementation(async (_engine: string, _cwd: string, account: string) =>
+			account === 'shared' ? ['openrouter/acme/big'] : ['acme/own']
+		);
+		await open();
+		await screen.findByLabelText('Runs on', { exact: false });
+		const models = () =>
+			fireEvent.keyDown(screen.getByRole('button', { name: /mode Ask first/ }), { key: 'Enter' });
+		models();
+		fireEvent.click(await screen.findByRole('menuitemradio', { name: 'own' }));
+		await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+		fireEvent.change(select('Runs on'), { target: { value: 'shared' } });
+		expect(screen.getByRole('button', { name: /^Default model/ })).toBeTruthy();
+		models();
+		fireEvent.click(await screen.findByRole('menuitemradio', { name: 'acme/big' }));
+		write('Hi');
+		await start();
+		expect(cmd.sessionCreate).toHaveBeenCalledWith(
+			expect.objectContaining({ account: 'shared', model: 'openrouter/acme/big' })
+		);
+	});
+
+	it('lets someone without a sign-in of their own start on the shared key, not on their own', async () => {
+		cmd.detectAgents.mockResolvedValue([{ ...claude, authed: false }]);
+		cmd.aiAccounts.mockResolvedValue(accounts());
+		await open();
+		await screen.findByLabelText('Runs on', { exact: false });
+		write('Hi');
+		fireEvent.change(select('Runs on'), { target: { value: 'own' } });
+		expect(screen.getAllByText(/You’re not signed in to Claude here/).length).toBeGreaterThan(0);
+		await start();
+		expect(cmd.sessionCreate).not.toHaveBeenCalled();
+		fireEvent.change(select('Runs on'), { target: { value: 'shared' } });
+		await start();
+		expect(cmd.sessionCreate).toHaveBeenCalledWith(expect.objectContaining({ account: 'shared' }));
+	});
+
+	it('says when the shared key was turned down, and keeps a refusal in view', async () => {
+		cmd.aiAccounts.mockResolvedValue(accounts({}, { state: 'refused' }));
+		cmd.sessionCreate.mockRejectedValue(
+			new Error('session_create: shared_key: The shared key can’t be used now.')
+		);
+		await open();
+		expect(await screen.findByText(/The owner has to replace it/)).toBeTruthy();
+		write('Hi');
+		await start();
+		expect(screen.getByText('The shared key can’t be used now.')).toBeTruthy();
 	});
 });

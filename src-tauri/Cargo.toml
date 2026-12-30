@@ -1,6 +1,6 @@
 [package]
 name = "ikenga-desktop"
-version = "0.36.0"
+version = "0.45.0"
 description = "PA Desktop — Tauri + xterm + portable-pty"
 authors = ["Ikenga"]
 edition = "2021"
@@ -62,7 +62,7 @@ tauri-plugin-updater = "2"
 # restart the app after install. Tiny — registers one IPC handler.
 tauri-plugin-process = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 base64 = "0.22"
 # Decode the native window-capture PNG and crop it to a single pane's screen
 # rect (commands/screenshot.rs). Already in the lockfile transitively; pinned
@@ -118,6 +118,8 @@ regex = "1"
 # comparing letters that can be written more than one way.
 memchr = "2"
 unicode-normalization = "0.1"
+# Cutting a long line between letters as people see them (`shared::fs_text`).
+unicode-segmentation = "1"
 # YAML frontmatter parsing for `.claude/agents/*.md`, `.claude/skills/*/SKILL.md`,
 # `.claude/commands/*.md`. Frontmatter has multi-line list values (skills-used,
 # allowed-tools) so a real YAML parser is required.
@@ -240,6 +242,8 @@ objc2 = "0.5"
 objc2-foundation = { version = "0.2", features = ["NSProcessInfo", "NSString"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The one wry already links: `window/stay.rs` asks it where the window is going.
+webkit2gtk = { version = "=2.0.2", optional = true }
 keyring = { version = "=3.6.3", default-features = false, features = ["sync-secret-service", "linux-native", "crypto-rust", "vendored"], optional = true }
 
 # Unix-wide libc. Two consumers:
@@ -263,7 +267,7 @@ webview2-com = "0.38"
 # (commands/chi_runner.rs — OpenProcess / GetExitCodeProcess).
 # Registry: the default WSL distro and its default user
 # (server/shared/wsl.rs — HKCU\…\Lxss), read without starting WSL.
-windows-sys = { version = "0.60", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Threading", "Win32_System_Registry"] }
+windows-sys = { version = "0.60", features = ["Win32_Storage_FileSystem", "Win32_Security", "Win32_Foundation", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_IO"] }
 
 # Mac-only polish (window vibrancy + dock-tile badge) was removed
 # in the strip-down. The resolved objc2 v0.5 didn't export
@@ -287,6 +291,8 @@ lto = "thin"        # cross-crate inlining/dead-code elimination, modest compile
 codegen-units = 1   # better optimisation + dedup at the cost of compile parallelism
 
 [dev-dependencies]
+# Its mock runtime runs the real permission check (`window/own_port.rs`).
+tauri = { version = "2.1", default-features = false, features = ["test"] }
 tempfile = "3"
 regex = "1"
 
@@ -295,7 +301,7 @@ default = ["desktop"]
 # The webview runtime and its GTK/WebKit stack. Everything the DESKTOP app
 # needs and the headless daemon does not — `ikenga-server` builds with
 # --no-default-features so it links no browser engine.
-desktop = ["tauri/wry", "tauri/x11", "tauri/dbus", "tauri/common-controls-v6", "dep:keyring", "dep:rfd", "dep:tauri-plugin-stronghold"]
+desktop = ["tauri/wry", "tauri/x11", "tauri/dbus", "tauri/common-controls-v6", "dep:keyring", "dep:rfd", "dep:tauri-plugin-stronghold", "dep:webkit2gtk"]
 # this feature is used for production builds or when a dev server is not specified, DO NOT REMOVE!!
 custom-protocol = ["tauri/custom-protocol"]
 unstable_message_id = []

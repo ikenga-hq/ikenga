@@ -20,10 +20,12 @@
 
 pub mod asks;
 pub mod claude;
+mod claude_start;
 pub mod codex;
 pub mod driver;
 pub mod files;
 pub mod find;
+mod handover;
 pub mod log;
 pub mod opencode;
 pub mod search;
@@ -51,8 +53,10 @@ use self::session::Command;
 use self::store::SessionRow;
 use self::terminal::{TerminalInfo, Terminals};
 use super::acp_mode::{AcpSessionMode, MODE_BYPASS};
+use super::ai_account::{self, Account};
 use super::chi_exec::ChiEnv;
-use super::settings::SettingsManager;
+use super::settings::{schema, SettingsManager};
+use super::spending::{self, Spending};
 use crate::access::AccessCtx;
 
 // ─── vocabulary ─────────────────────────────────────────────────────────────
@@ -181,6 +185,10 @@ pub struct Actor {
     /// What people call the device ("Ned's phone").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The one whose conversation it is; `false`: somebody the project is shared with. Missing
+    /// where that isn't known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -214,7 +222,9 @@ pub struct Status {
     pub session: SessionRow,
     pub queue: Vec<QueuedPrompt>,
     /// Why the queue waits for a person instead of the turn: how the last
-    /// turn ended (`cancelled`, `error`, `interrupted`, `expired`).
+    /// turn ended (`cancelled`, `error`, `interrupted`, `expired`). Or
+    /// `spending_limit`: it goes on by itself once there is something left to
+    /// spend.
     pub held: Option<&'static str>,
     /// ms; the running turn's start.
     pub turn_started_at: Option<i64>,
@@ -222,6 +232,9 @@ pub struct Status {
     /// share may not see it: [`socket`] says it to those who may.
     #[serde(skip)]
     pub terminal: Option<TerminalInfo>,
+    /// What the engine that has the conversation now can do.
+    #[serde(skip)]
+    pub capabilities: DriverCaps,
 }
 
 impl Status {
@@ -358,6 +371,8 @@ struct Shared {
     mirror: Option<Arc<dyn asks::AskMirror>>,
     /// `None`: nothing here can open a terminal.
     terminals: Option<Arc<dyn Terminals>>,
+    /// `None`: nothing here keeps track of what is spent.
+    spending: Option<Arc<Spending>>,
 }
 
 impl Shared {
@@ -378,6 +393,8 @@ pub struct NewSession {
     pub title: Option<String>,
     pub model: Option<String>,
     pub mode: Option<String>,
+    /// `None`: the person's default.
+    pub account: Option<Account>,
 }
 
 impl NewSession {
@@ -417,6 +434,16 @@ impl SessionHost {
         self
     }
 
+    /// Keep track of what is spent, and hold what is over a limit. Before the
+    /// first session.
+    pub(crate) fn spending(mut self, spending: Option<Arc<Spending>>) -> Self {
+        match Arc::get_mut(&mut self.shared) {
+            Some(shared) => shared.spending = spending,
+            None => debug_assert!(false, "the host is already in use"),
+        }
+        self
+    }
+
     pub(crate) fn with_mirror(
         env: ChiEnv,
         limits: Limits,
@@ -434,6 +461,7 @@ impl SessionHost {
                 drivers,
                 mirror,
                 terminals: None,
+                spending: None,
             }),
             open: Default::default(),
             closing: AtomicBool::new(false),
@@ -448,11 +476,14 @@ impl SessionHost {
         &self,
         engine_id: &str,
         cwd: Option<&str>,
+        account: Option<Account>,
     ) -> Result<Vec<String>, HostError> {
         let env = &self.shared.env;
         let driver = self.shared.driver(engine_id)?;
         let cwd = env.run_cwd(cwd);
-        let models = driver.models(env, &cwd).await;
+        let models = driver
+            .models(env, &cwd, account == Some(Account::Shared))
+            .await;
         models.map_err(|e| HostError::new("engine_failed", e))
     }
 
@@ -475,7 +506,11 @@ impl SessionHost {
     }
 
     /// Create a session. No engine is started until the first prompt.
-    pub async fn create(&self, new: NewSession) -> Result<Arc<SessionHandle>, HostError> {
+    /// One of Claude's that names no model gets the one the person set for it.
+    pub async fn create(&self, mut new: NewSession) -> Result<Arc<SessionHandle>, HostError> {
+        if new.engine_id == "claude-code" && new.model.is_none() {
+            new.model = claude_start::model(&self.shared.env);
+        }
         self.create_with(new, None).await
     }
 
@@ -503,8 +538,11 @@ impl SessionHost {
             Some(p) => Some(p),
             None => asks::project_of(&env.db, &cwd).await.map(|(id, _)| id),
         };
-        env.ensure_cache_dir().map_err(HostError::internal)?;
         let id = uuid::Uuid::new_v4().to_string();
+        let account = self
+            .account(&new.engine_id, model.as_deref(), &id, new.account)
+            .await?;
+        env.ensure_cache_dir().map_err(HostError::internal)?;
         let (log, _, _) = EventLog::open(&env.cache_dir, &id).map_err(HostError::internal)?;
         if external_id.is_some() {
             let name = self.shared.driver(&new.engine_id)?.name();
@@ -535,6 +573,8 @@ impl SessionHost {
             started_at: Some(now.clone()),
             last_seen_at: Some(now),
             archived_at: None,
+            account,
+            shares: Vec::new(),
             external_id,
             log_epoch: Some(log.epoch().to_string()),
         };
@@ -547,6 +587,45 @@ impl SessionHost {
             session.set_mode(MODE_BYPASS).await?;
         }
         Ok(session)
+    }
+
+    /// The account a new conversation uses, or why it can't use `wanted`.
+    async fn account(
+        &self,
+        engine_id: &str,
+        model: Option<&str>,
+        id: &str,
+        wanted: Option<Account>,
+    ) -> Result<Option<Account>, HostError> {
+        let Some(provider) = ai_account::provider_of(engine_id, model) else {
+            return match wanted {
+                Some(Account::Shared) => Err(HostError::new(
+                    ai_account::CODE,
+                    ai_account::cant_share(engine_id),
+                )),
+                _ => Ok(None),
+            };
+        };
+        let spending = self.shared.spending.as_ref();
+        ai_account::resolve(spending, provider, id, spending::seat(), wanted)
+            .await
+            .map_err(|e| HostError::new(ai_account::CODE, e))
+    }
+
+    /// The account a conversation from a terminal began with.
+    async fn began_with(
+        &self,
+        engine_id: &str,
+        external_id: &str,
+    ) -> Result<Option<Account>, HostError> {
+        let spending = self.shared.spending.as_ref();
+        let provider = ai_account::provider_of(engine_id, None);
+        let Some(provider) = provider.filter(|_| spending.is_some_and(|s| s.has_accounts())) else {
+            return Ok(None);
+        };
+        ai_account::goes_on_with(&self.shared.env.db, provider, external_id)
+            .await
+            .map_err(HostError::internal)
     }
 
     /// Continue here what began in a terminal: the conversation with the
@@ -592,6 +671,7 @@ impl SessionHost {
             title: found.title.map(|t| t.chars().take(200).collect()),
             model: None,
             mode: None,
+            account: self.began_with(engine_id, external_id).await?,
         };
         self.create_with(new, Some(external_id.to_string())).await
     }
@@ -636,6 +716,18 @@ impl SessionHost {
             .map_err(HostError::internal)?;
         open.insert(id.to_string(), handle.clone());
         Ok(handle)
+    }
+
+    /// Where the log of a conversation is, for looking at it (`claude_sessions::replay`). Without
+    /// opening it: that would put right what an engine left, or begin a new one. `None`: there is
+    /// no such conversation.
+    pub async fn log_path(&self, id: &str) -> Result<Option<std::path::PathBuf>, HostError> {
+        if !log::safe_id(id) {
+            return Err(HostError::not_found());
+        }
+        let row = store::get(&self.shared.env.db, id).await;
+        let there = row.map_err(HostError::internal)?.is_some();
+        Ok(there.then(|| log::path_in(&self.shared.env.cache_dir, id)))
     }
 
     /// Remove a session for good: its attachments, log, output and
@@ -719,7 +811,6 @@ pub struct SessionHandle {
     pub id: String,
     /// Fixed for the life of the session: what a share is checked against.
     pub cwd: String,
-    pub capabilities: DriverCaps,
     pub log: Arc<EventLog>,
     /// Changes after each append; the value is the last sequence number.
     pub head: watch::Receiver<u64>,
@@ -756,7 +847,7 @@ impl SessionHandle {
         out["controller"] = json!(status.controller());
         out["epoch"] = json!(self.log.epoch());
         out["lastSeq"] = json!(self.log.last_seq());
-        out["capabilities"] = json!(self.capabilities);
+        out["capabilities"] = json!(status.capabilities);
         out
     }
 
@@ -869,8 +960,28 @@ impl SessionHandle {
         self.call(|reply| Command::SetModel { model, reply }).await
     }
 
+    /// Go on with another engine (docs/chat/spec.md §5.6). Between turns
+    /// only. `model`: `None` for the one it starts with by itself.
+    pub async fn switch_engine(
+        &self,
+        engine: &str,
+        model: Option<&str>,
+        by: Actor,
+    ) -> Result<(), HostError> {
+        let engine = engine.to_string();
+        let model = model.map(check_model).transpose()?;
+        self.call(|reply| Command::SwitchEngine {
+            engine,
+            model,
+            by,
+            reply,
+        })
+        .await
+    }
+
     pub async fn set_mode(&self, mode: &str) -> Result<(), HostError> {
-        let mode = parse_mode(mode, self.capabilities.modes)?;
+        let offered = self.status.borrow().capabilities.modes;
+        let mode = parse_mode(mode, offered)?;
         self.call(|reply| Command::SetMode { mode, reply }).await
     }
 
@@ -953,13 +1064,7 @@ pub fn not_from_here() -> HostError {
 
 /// A model name, never something the engine could read as a flag.
 fn check_model(model: &str) -> Result<String, HostError> {
-    let ok = !model.is_empty()
-        && model.len() <= 128
-        && !model.starts_with('-')
-        && model
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._:/@[]-".contains(&b));
-    if ok {
+    if schema::is_model_name(model) {
         Ok(model.to_string())
     } else {
         Err(HostError::new("invalid_model", "That isn't a model name."))

@@ -151,15 +151,17 @@ impl WindowRegistry {
             }
         }
 
-        let window =
-            WebviewWindowBuilder::new(app, &desc.label, WebviewUrl::External(url))
+        let builder =
+            WebviewWindowBuilder::new(app, &desc.label, WebviewUrl::External(url.clone()))
                 .title("Ikenga")
                 .inner_size(960.0, 700.0)
                 .min_inner_size(480.0, 360.0)
                 .resizable(true)
-                .disable_drag_drop_handler()
-                .build()
-                .map_err(|e| anyhow!("build window '{}': {e}", desc.label))?;
+                .disable_drag_drop_handler();
+        let window = super::stay::stays(builder, app, &url)
+            .build()
+            .map_err(|e| anyhow!("build window '{}': {e}", desc.label))?;
+        super::stay::stays_built(&window, &url);
 
         self.inner
             .write()

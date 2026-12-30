@@ -31,14 +31,23 @@ export function Tick({
 
 const MARK: Record<string, string> = { '+': 'Added: ', '-': 'Removed: ' };
 
-export function Lines({ rows, label }: { rows: readonly ChangeRow[]; label: string }) {
+export function Lines({
+	rows,
+	label,
+	numbered = true,
+}: {
+	rows: readonly ChangeRow[];
+	label: string;
+	/** `false`: in which lines it is isn't known, and `n` only tells them apart. */
+	numbered?: boolean;
+}) {
 	return (
 		// biome-ignore lint/a11y/noNoninteractiveTabindex: it scrolls sideways, so the keyboard must reach it
 		<section className="ch-code" tabIndex={0} aria-label={label}>
 			<pre>
 				{rows.map((r) => (
 					<span key={`${r.mark}${r.n}`} data-mark={r.mark}>
-						<i aria-hidden>{r.n}</i>
+						{numbered && <i aria-hidden>{r.n}</i>}
 						<s aria-hidden>{r.mark === '-' ? '−' : r.mark}</s>
 						<code>
 							{MARK[r.mark] && <span className="sr-only">{MARK[r.mark]}</span>}

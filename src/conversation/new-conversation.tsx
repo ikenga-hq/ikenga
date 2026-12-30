@@ -1,13 +1,16 @@
 // Start a conversation: where, with what, and the first message
 // (docs/chat/design, `#create`). It exists once that message is sent.
-import { ArrowLeft, ChevronDown, Info, Lock } from 'lucide-react';
+import { ArrowLeft, ChevronDown, Info, Lock, ShieldOff } from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react';
 
+import { useAccountChoice } from '@/components/ai-accounts/use-account-choice';
 import { cn } from '@/components/ui/utils';
 import { type AccessStatus, accessStatus } from '@/lib/access/client';
 import { TIER_WORDS } from '@/lib/access/words';
 import { agentUnavailableText } from '@/lib/agent-unavailable';
-import { type DetectedAgent, detectAgents } from '@/lib/tauri-cmd';
+import { serviceOf, usableKey } from '@/lib/ai-accounts';
+import { useAiAccounts } from '@/lib/queries/ai-accounts';
+import { type AiAccount, type DetectedAgent, detectAgents } from '@/lib/tauri-cmd';
 import type { NewConversationProps } from './contract';
 import {
 	clearDraft,
@@ -19,36 +22,36 @@ import {
 	uploadHeld,
 } from './drafts';
 import { EngineMenu } from './engine-menu';
+import { ENGINES, SIGN_IN } from './engines';
 import { MessageBox, useAboveKeyboard } from './message-box';
-import { loosens, NOT_FROM_HERE, SKIP } from './modes';
+import { loosens, modeName, NOT_FROM_HERE, SKIP } from './modes';
 import { Btn, EngineMark, engineName } from './parts';
+import { SeeSpending, ShowSpending } from './spending';
 import {
-	conversationsOn,
 	create,
 	discardEmpty,
 	type StartOptions,
+	type StartSettings,
 	sendFirst,
 	startProjects,
+	startSettings,
 	toStartError,
 } from './start';
 
-/** What the server can hold a conversation with, and the modes each offers
- *  before one exists to ask (each driver's `capabilities` in
- *  `session_host`). */
-const ENGINES: Record<string, { modes: string[]; setModel: boolean }> = {
-	'claude-code': { modes: ['default', 'plan', 'auto', 'autoReview', SKIP], setModel: true },
-	opencode: { modes: ['default', 'plan', 'auto', SKIP], setModel: true },
-	codex: { modes: ['default', 'plan', 'auto', SKIP], setModel: true },
-};
-/** What to run in a terminal to sign in. */
-const SIGN_IN: Record<string, string> = { opencode: 'opencode auth login', codex: 'codex login' };
+const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
+
+const notSignedIn = (program: string) =>
+	`You’re not signed in to ${program} here. Choose the shared key, or sign in from Settings, AI accounts.`;
 
 type Projects = Awaited<ReturnType<typeof startProjects>>['projects'];
 
 /** Why no engine can be used, from what detection found. */
-function noEngine(found: DetectedAgent[]): { title: string; detail: string } | null {
+function noEngine(
+	found: DetectedAgent[],
+	canUse: (a: DetectedAgent) => unknown
+): { title: string; detail: string } | null {
 	const known = found.filter((a) => a.id in ENGINES);
-	if (known.some((a) => a.authed !== false && !a.unavailable)) return null;
+	if (known.some(canUse)) return null;
 	const unchecked = known.find((a) => a.unavailable);
 	if (unchecked) {
 		return {
@@ -58,7 +61,7 @@ function noEngine(found: DetectedAgent[]): { title: string; detail: string } | n
 	}
 	if (known.length > 0) {
 		const { id, auth_hint } = known[0];
-		const command = SIGN_IN[id] ?? 'claude';
+		const command = SIGN_IN[id];
 		return {
 			title: `${engineName(id)} isn’t signed in`,
 			detail:
@@ -88,21 +91,26 @@ export function NewConversation({
 	projectId,
 	onCreated,
 	onCancel,
+	onShowSpending,
 }: NewConversationProps) {
 	const id = useId();
 	const foot = useRef<HTMLElement>(null);
 	const input = useRef<HTMLTextAreaElement>(null);
 	const [on, setOn] = useState<boolean | null>(null);
+	const [set, setSet] = useState<StartSettings['claude'] | null>(null);
 	const [found, setFound] = useState<DetectedAgent[] | null>(null);
 	const [checkFailed, setCheckFailed] = useState<string | null>(null);
 	const [status, setStatus] = useState<AccessStatus | null>(null);
+	/** Who this is has been asked, whatever came of it. */
+	const [asked, setAsked] = useState(false);
 	const [projects, setProjects] = useState<Projects>([]);
 	const [project, setProject] = useState<string | null>(null);
 	const [picked, setPicked] = useState<string | null>(null);
-	const [model, setModel] = useState<string | null>(null);
-	const [mode, setMode] = useState('default');
+	/** Chosen here. `null`: as the settings say. */
+	const [ownModel, setModel] = useState<string | null>(null);
+	const [ownMode, setMode] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState<string | null>(null);
+	const [error, setError] = useState<{ code: string; message: string } | null>(null);
 	useAboveKeyboard(foot, touch);
 
 	const mounted = useRef(true);
@@ -123,7 +131,11 @@ export function NewConversation({
 	const check = useCallback(() => {
 		setFound(null);
 		setCheckFailed(null);
-		conversationsOn().then((x) => mounted.current && setOn(x));
+		startSettings().then((x) => {
+			if (!mounted.current) return;
+			setSet(x.claude);
+			setOn(x.on);
+		});
 		detectAgents().then(
 			(x) => mounted.current && setFound(x),
 			(e) => mounted.current && setCheckFailed(toStartError(e).message)
@@ -131,11 +143,13 @@ export function NewConversation({
 	}, []);
 	useEffect(() => {
 		check();
-		accessStatus().then(
-			(s) => mounted.current && setStatus(s),
-			// The server decides; this only explains.
-			() => {}
-		);
+		accessStatus()
+			.then(
+				(s) => mounted.current && setStatus(s),
+				// The server decides; this only explains.
+				() => {}
+			)
+			.finally(() => mounted.current && setAsked(true));
 		startProjects().then(
 			(p) => {
 				if (!mounted.current) return;
@@ -148,11 +162,38 @@ export function NewConversation({
 	}, [check, projectId]);
 
 	const where = projects.find((p) => p.id === project);
-	const usable = (found ?? []).filter(
-		(a) => a.id in ENGINES && a.authed !== false && !a.unavailable
-	);
+	const accounts = useAiAccounts((found ?? []).some((a) => serviceOf(a.id)));
+	const keyFor = (id: string) => {
+		const service = serviceOf(id);
+		return service && usableKey(accounts.data, service.id);
+	};
+	// A shared key needs no sign-in of one's own.
+	const canUse = (a: DetectedAgent) => !a.unavailable && (a.authed !== false || keyFor(a.id));
+	const usable = (found ?? []).filter((a) => a.id in ENGINES && canUse(a));
 	const engine = (usable.find((a) => a.id === picked) ?? usable[0])?.id ?? 'claude-code';
 	const who = engineName(engine);
+	const service = serviceOf(engine);
+	const paid = useAccountChoice(service?.id ?? null);
+	const signedOut =
+		paid.account === 'own' && found?.find((a) => a.id === engine)?.authed === false
+			? notSignedIn(who)
+			: null;
+
+	const mayLoosen = !status || status.caps.includes('approve');
+	const modeBlocked = (m: string) => {
+		if (loosens(m) && !mayLoosen) {
+			return 'Needs permission to approve, which you don’t have here.';
+		}
+		const linked = status?.credential.via === 'device';
+		return m === SKIP && linked ? NOT_FROM_HERE : null;
+	};
+	// The settings are the owner's, for Claude. A mode this device may not choose isn't
+	// chosen for it either.
+	const usual = engine === 'claude-code' ? set : null;
+	const notHere = usual && ownMode === null ? modeBlocked(usual.mode) : null;
+	const model = ownModel ?? usual?.model ?? null;
+	const mode = ownMode ?? (usual && !notHere ? usual.mode : 'default');
+	const ready = found && on !== null && (asked || !usual || !loosens(usual.mode));
 
 	const start = async (text: string) => {
 		setBusy(true);
@@ -163,6 +204,7 @@ export function NewConversation({
 			cwd: where?.root ?? null,
 			model,
 			mode,
+			account: paid.account,
 		};
 		const made = JSON.stringify(options);
 		try {
@@ -179,7 +221,10 @@ export function NewConversation({
 			};
 			if (!(await uploadHeld(NEW, sessionId))) {
 				keep();
-				setError('Some files couldn’t be attached. Press Start to go on without them.');
+				setError({
+					code: 'files',
+					message: 'Some files couldn’t be attached. Press Start to go on without them.',
+				});
 				return;
 			}
 			const files = readyFiles(getDraft(NEW));
@@ -203,14 +248,14 @@ export function NewConversation({
 		} catch (e) {
 			const refused = toStartError(e);
 			if (refused.code === 'disabled') setOn(false);
-			setError(refused.message);
+			setError({ code: refused.code, message: refused.message });
 		} finally {
 			if (mounted.current) setBusy(false);
 		}
 	};
 
 	const denied = cannotStart(status);
-	const missing = found ? noEngine(found) : null;
+	const missing = found && !accounts.isLoading ? noEngine(found, canUse) : null;
 	const stopped: { title: string; detail: string; again?: boolean; icon?: ReactNode } | null =
 		on === false
 			? {
@@ -229,8 +274,6 @@ export function NewConversation({
 					: missing
 						? { ...missing, again: true }
 						: null;
-
-	const mayLoosen = !status || status.caps.includes('approve');
 
 	return (
 		<section
@@ -292,7 +335,7 @@ export function NewConversation({
 									onChange={(e) => {
 										setPicked(e.target.value);
 										setModel(null);
-										setMode('default');
+										setMode(null);
 									}}
 								>
 									{!found && <option value="">Checking…</option>}
@@ -304,14 +347,53 @@ export function NewConversation({
 								</select>
 								<ChevronDown aria-hidden="true" />
 							</span>
-							<small id={`${id}e`}>Stays the same for the whole conversation.</small>
+							<small id={`${id}e`}>You can continue with another one later.</small>
 						</label>
+						{paid.offered && (
+							<label>
+								<span>Runs on</span>
+								<span className="pick">
+									<select
+										value={paid.account ?? undefined}
+										disabled={busy}
+										aria-describedby={`${id}a`}
+										onChange={(e) => {
+											paid.choose(e.target.value as AiAccount);
+											// OpenCode has other models on each.
+											if (service?.id === 'openrouter') setModel(null);
+										}}
+									>
+										{paid.options.map((o) => (
+											<option key={o.value} value={o.value}>
+												{o.label}
+											</option>
+										))}
+									</select>
+									<ChevronDown aria-hidden="true" />
+								</span>
+								<small id={`${id}a`} role="status">
+									{signedOut ?? paid.about}
+								</small>
+							</label>
+						)}
 					</div>
 				)}
 			</div>
 			{!stopped && (
 				<footer ref={foot} className={cn('cvw-foot', touch && 'cvw-touch')}>
 					<div className="in">
+						{mode === SKIP && (
+							<div className="cvw-skips" role="note">
+								<ShieldOff aria-hidden="true" />
+								<span>
+									{who} will run everything here without asking
+									{ownMode === null && ', as you set in Settings'}.
+								</span>
+								<Btn off={busy} onClick={() => setMode('default')}>
+									Ask first
+								</Btn>
+							</div>
+						)}
 						<MessageBox
 							draftId={NEW}
 							sessionId={null}
@@ -325,18 +407,13 @@ export function NewConversation({
 								<EngineMenu
 									engine={engine}
 									cwd={where?.root ?? null}
+									account={paid.account}
 									model={model}
 									canSetModel={ENGINES[engine]?.setModel ?? false}
 									onModel={setModel}
 									mode={mode}
 									modes={ENGINES[engine]?.modes ?? []}
-									modeBlocked={(m) => {
-										if (loosens(m) && !mayLoosen) {
-											return 'Needs permission to approve, which you don’t have here.';
-										}
-										const linked = status?.credential.via === 'device';
-										return m === SKIP && linked ? NOT_FROM_HERE : null;
-									}}
+									modeBlocked={modeBlocked}
 									onMode={setMode}
 									touch={touch}
 									disabled={busy}
@@ -344,15 +421,28 @@ export function NewConversation({
 							}
 							send="Start"
 							main
-							blocked={found && on !== null ? null : 'Still checking which engines are here.'}
+							personOnly={mode === SKIP}
+							blocked={!ready ? 'Still checking which engines are here.' : signedOut}
 							busy={busy}
 							keys="Enter to start, Shift+Enter for a new line"
 							onSend={(text) => void start(text)}
 						/>
+						{notHere && usual && (
+							<p className="cvw-hint" role="note">
+								<Lock aria-hidden="true" />
+								<span>
+									Asks first here. Your setting “{modeName(usual.mode)}” isn’t used:{' '}
+									{lower(notHere)}
+								</span>
+							</p>
+						)}
 						{error && (
 							<p className="cvw-hint bad" role="alert">
 								<Info aria-hidden="true" />
-								<span>{error}</span>
+								<span>{error.message}</span>
+								<ShowSpending value={onShowSpending ?? null}>
+									<SeeSpending code={error.code} />
+								</ShowSpending>
 							</p>
 						)}
 					</div>

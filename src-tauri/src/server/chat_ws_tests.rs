@@ -529,6 +529,34 @@ async fn a_device_that_cannot_approve_cannot_loosen_the_mode() {
     assert_eq!(dev.until_type("error").await["code"], "forbidden");
 }
 
+/// Nor may it be made the usual from a phone, whatever that may change otherwise.
+#[tokio::test]
+async fn only_somebody_signed_in_can_make_skipping_the_usual() {
+    let d = daemon().await;
+    let field = "engines.claudeConversationMode";
+    let set = |mode: &str| json!({ "scope": "personal", "field": field, "value": mode });
+    let saved = || async {
+        let read = json!({ "scope": "personal" });
+        let file = d.ok(PHONE, "settings_read_file", read).await;
+        file["effective"]["engines"]["claudeConversationMode"].clone()
+    };
+    let skip = "bypassPermissions";
+    let res = d.rpc(PHONE, "settings_write_field", set(skip)).await;
+    assert_eq!(res["ok"], false, "{res}");
+    assert_eq!(saved().await, "default");
+    d.ok(PHONE, "settings_write_field", set("plan")).await;
+    d.ok(SIGNED_IN, "settings_write_field", set(skip)).await;
+    assert_eq!(saved().await, skip);
+    // It is what a person is offered. One that names no mode asks first.
+    d.enable().await;
+    let args = json!({ "cwd": d.project.to_string_lossy() });
+    let row = d.ok(SIGNED_IN, "session_create", args).await;
+    let mut desk = d.attach(SIGNED_IN, row["id"].as_str().unwrap(), None).await;
+    assert_eq!(desk.until_type("hello").await["session"]["mode"], "default");
+    // Back to asking, for whoever may change settings.
+    d.ok(PHONE, "settings_write_field", set("default")).await;
+}
+
 /// Whoever finds a phone can't switch off what protects from that.
 #[tokio::test]
 async fn only_somebody_signed_in_can_skip_everything() {
@@ -587,6 +615,7 @@ async fn a_view_only_device_watches_and_nothing_else() {
         json!({"type":"release_queue"}),
         json!({"type":"answer_question","request_id":"r","answers":{"q":"a"}}),
         json!({"type":"set_model","model":"m"}),
+        json!({"type":"switch_engine","engine":"codex","model":"m"}),
         json!({"type":"set_mode","mode":"auto"}),
         json!({"type":"from_the_future"}),
         json!({}),
@@ -665,6 +694,74 @@ async fn a_share_reads_its_project_and_learns_nothing_else() {
     }
     assert_eq!(answers[0], answers[1]);
     assert_eq!(answers[0].0.last().unwrap()["code"], super::CLOSE_NOT_FOUND);
+}
+
+/// Replay is the owner's alone, also for those who may read the conversation. And it works with
+/// conversations switched off, as reading does.
+#[tokio::test]
+async fn nobody_in_a_share_replays_a_conversation() {
+    let d = daemon().await;
+    d.enable().await;
+    let id = d.talk(&d.project, "hello").await;
+    d.ok(REVIEWER, "session_events", json!({ "sessionId": id })).await;
+    let off = json!({ "scope": "personal", "field": "workspace.conversations", "value": false });
+    d.ok(PHONE, "settings_write_field", off).await;
+    let page = d
+        .ok(PHONE, "conversation_replay_page", json!({ "sessionId": id, "from": 0 }))
+        .await;
+    assert_eq!(page["status"], "ok", "{page}");
+    let wrote = page["entries"].as_array().unwrap();
+    let wrote = wrote.iter().find(|e| e["kind"] == "wrote").unwrap();
+    assert_eq!(wrote["by"], json!({ "name": "Ned's phone", "owner": true }));
+    let step = json!({ "sessionId": id, "off": wrote["off"] });
+    let calls = [
+        ("conversation_replay_page", json!({ "sessionId": id, "from": 0 })),
+        ("conversation_replay_step", step.clone()),
+        ("conversation_replay_after", step),
+        ("conversation_replay_search", json!({ "sessionId": id, "text": "hello", "from": 0 })),
+    ];
+    for (cmd, args) in calls {
+        for role in ["reviewer", "operator"] {
+            let member = Who { share: Some(role), ..REVIEWER };
+            let r = d.rpc(member, cmd, args.clone()).await;
+            assert_eq!(r["ok"], false, "{role} {cmd}: {r}");
+            assert!(!r.to_string().contains("hello"), "{r}");
+        }
+        d.ok(PHONE, cmd, args).await;
+    }
+    // One that was never there reads as one whose log is gone, and no log is made for it.
+    let none = json!({ "sessionId": uuid::Uuid::new_v4().to_string(), "from": 0 });
+    let r = d.ok(PHONE, "conversation_replay_page", none).await;
+    assert_eq!(r["status"], "gone");
+    let bad = json!({ "sessionId": "../../x", "from": 0 });
+    assert_eq!(d.rpc(PHONE, "conversation_replay_page", bad).await["ok"], false);
+}
+
+/// A member may answer a request in the shared project. The log says that it wasn't the owner.
+#[tokio::test]
+async fn the_log_tells_a_members_answer_from_the_owners() {
+    let d = daemon().await;
+    d.enable().await;
+    let id = d.session(&d.project).await;
+    let mut phone = d.attach(PHONE, &id, None).await;
+    let member = Who { share: Some("operator"), ..REVIEWER };
+    let signed_in = Who { linked: false, ..member };
+    let all = [(member, false), (signed_in, false), (LAPTOP, true)];
+    for (n, (who, owner)) in all.into_iter().enumerate() {
+        phone.prompt(&format!("p{n}"), "ask").await;
+        let ask = phone.until_event("ask_opened").await;
+        let decide = json!({ "notificationId": ask["notification_id"], "decision": "allow_once" });
+        d.ok(who, "permission_decide", decide).await;
+        let done = phone.until_event("ask_resolved").await;
+        assert_eq!(done["by"]["owner"], owner, "{done}");
+        // Only the server's own token is `operator`, and that has no share. Replay takes it for the
+        // owner in logs from before `owner` was written, so a member must never be that.
+        assert_ne!(done["by"]["via"], "operator", "{done}");
+        phone.until("idle", state_is("idle")).await;
+    }
+    let started = phone.events().into_iter().map(|(_, e)| e);
+    let started = started.filter(|e| e["type"] == "turn_started");
+    assert!(started.into_iter().all(|e| e["mode"] == "default"));
 }
 
 impl Daemon {

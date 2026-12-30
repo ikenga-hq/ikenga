@@ -26,7 +26,7 @@ pub type Resolve<'a> = &'a (dyn Fn(&str) -> Result<PathBuf, String> + Sync);
 // Mirror of the JS-side IGNORED_DIRS in files-mode.tsx — folders we skip when
 // `show_ignored` is false. The dot-prefix filter handles `.git`/`.next`/`.cache`
 // separately via `show_hidden`.
-const IGNORED_DIRS: &[&str] = &["node_modules", "target", "dist", "build", "out"];
+pub(crate) const IGNORED_DIRS: &[&str] = &["node_modules", "target", "dist", "build", "out"];
 
 /// The default `fs_search` cap when the caller passes no `limit`.
 pub const DEFAULT_SEARCH_LIMIT: usize = 500;
@@ -34,10 +34,14 @@ pub const DEFAULT_SEARCH_LIMIT: usize = 500;
 #[derive(Serialize)]
 pub struct FsSearchResult {
     pub matches: Vec<String>,
+    /// Those of `matches` that are folders.
+    pub folders: Vec<String>,
     pub truncated: bool,
 }
 
-/// The desktop's `FileReadResult`: the file's bytes (a JSON array of numbers) and its MIME.
+/// A read file: its bytes, its MIME, and what they are. As JSON the bytes are a list of
+/// numbers, three to four times their size; [`Self::framed`] and [`Self::with_base64`] are
+/// the ways without that. `readResult` in `src/lib/tauri-cmd.ts` reads all three.
 #[derive(Debug, Serialize)]
 pub struct FsReadResult {
     pub bytes: Vec<u8>,
@@ -46,9 +50,32 @@ pub struct FsReadResult {
     pub print: String,
 }
 
+impl FsReadResult {
+    /// For the app's window: how long the note is (four bytes, little end first), the note
+    /// (`{"mime","print"}`), and the bytes as they are.
+    pub fn framed(self) -> Vec<u8> {
+        let note = serde_json::json!({ "mime": self.mime, "print": self.print }).to_string();
+        let mut all = Vec::with_capacity(4 + note.len() + self.bytes.len());
+        all.extend_from_slice(&(note.len() as u32).to_le_bytes());
+        all.extend_from_slice(note.as_bytes());
+        all.extend_from_slice(&self.bytes);
+        all
+    }
+
+    /// For an answer that is JSON in any case.
+    pub fn with_base64(self) -> serde_json::Value {
+        use base64::Engine;
+        serde_json::json!({
+            "bytes64": base64::engine::general_purpose::STANDARD.encode(&self.bytes),
+            "mime": self.mime,
+            "print": self.print,
+        })
+    }
+}
+
 /// The largest file `fs_read` will return (25 MiB). Over it the read is refused with
-/// [`preview_too_large_error`] before a byte is read: `fs_read` hands the whole file back as
-/// a JSON number array, so a big file would cost the daemon many times its size. A viewer that
+/// [`preview_too_large_error`] before a byte is read: the whole file is held in memory, on
+/// both sides. A viewer that
 /// hits the refusal offers Download instead (the streamed `/api/fs/download` route).
 /// Mirrored in `src/lib/tauri-cmd.ts` as `FS_PREVIEW_MAX_BYTES`.
 pub const FS_PREVIEW_MAX_BYTES: u64 = 25 * 1024 * 1024;
@@ -80,21 +107,143 @@ pub fn preview_too_large_size(msg: &str) -> Option<u64> {
 /// Read a whole file as bytes. Mirrors the desktop `fs_read`, so a binary file reads too
 /// (the daemon's original arm used `read_to_string` and returned a bare string, which no
 /// viewer could use and which failed outright on anything that was not UTF-8).
-pub async fn read(resolve: Resolve<'_>, path: &str) -> Result<FsReadResult, String> {
-    let resolved = resolve(path)?;
-    let meta = tokio::fs::metadata(&resolved)
-        .await
-        .map_err(|e| format!("read failed: {e}"))?;
+///
+/// One that a sync service keeps online (OneDrive, iCloud) is refused
+/// ([`online_only_error`]) unless `fetch`: reading it downloads it, and that is
+/// for a person to say.
+pub async fn read(
+    resolve: Resolve<'_>,
+    path: &str,
+    fetch: bool,
+) -> Result<FsReadResult, String> {
+    let resolved = resolve(path).map_err(|e| no_drive(path, e))?;
+    let failed = |e: std::io::Error| format!("read failed: {}", why(&e));
+    let meta = tokio::fs::metadata(&resolved).await.map_err(failed)?;
     check_preview_size(meta.len())?;
-    let bytes = tokio::fs::read(&resolved)
-        .await
-        .map_err(|e| format!("read failed: {e}"))?;
+    if !fetch && is_online_only(&meta) {
+        return Err(online_only_error(meta.len()));
+    }
+    let bytes = tokio::fs::read(&resolved).await.map_err(failed)?;
     let mime = mime_guess::from_path(&resolved)
         .first_or_octet_stream()
         .essence_str()
         .to_string();
     let print = save_text::print(&bytes);
     Ok(FsReadResult { bytes, mime, print })
+}
+
+/// The stable word in the refusal of a file that isn't on this computer.
+pub const ONLINE_ONLY: &str = "file_online_only";
+
+/// `file_online_only: <size>`
+pub fn online_only_error(size: u64) -> String {
+    format!("{ONLINE_ONLY}: {size}")
+}
+
+/// Whether a sync service has only the file's name here, and reading it would
+/// download it. Asked of the metadata, which downloads nothing.
+pub fn is_online_only(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        online_only_attributes(meta.file_attributes())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        const SF_DATALESS: u32 = 0x4000_0000;
+        meta.st_flags() & SF_DATALESS != 0
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+/// Of Windows' file attributes: reading fetches the content. Not `OFFLINE`
+/// alone, which some network drives set on files that are there.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn online_only_attributes(attributes: u32) -> bool {
+    const RECALL_ON_OPEN: u32 = 0x0004_0000;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+    attributes & (RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0
+}
+
+/// `e`, with a stable word before it where the viewers have something to say
+/// about it. The system's own text stays behind it: it is in the person's
+/// language, and its `(os error N)` is what others go by.
+fn why(e: &std::io::Error) -> String {
+    match reason_of(e.raw_os_error()) {
+        Some(word) => format!("{word}: {e}"),
+        None if e.kind() == std::io::ErrorKind::PermissionDenied => format!("file_denied: {e}"),
+        None => e.to_string(),
+    }
+}
+
+/// The numbers mean something else on each system, so they are read here.
+fn reason_of(code: Option<i32>) -> Option<&'static str> {
+    #[cfg(windows)]
+    {
+        windows_reason(code?)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = code;
+        None
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_reason(code: i32) -> Option<&'static str> {
+    Some(match code {
+        // Sharing violation, lock violation, the same said by the sync service.
+        32 | 33 | 391 => "file_in_use",
+        // Drive not found or not ready; network path, share or host not reached.
+        15 | 21 | 53 | 55 | 59 | 64 | 67 | 1167 | 1201 | 1203 | 1231 | 1232 => "drive_away",
+        // The sync service isn't running, isn't signed in, has no connection,
+        // or gave up.
+        362 | 386 | 388 | 389 | 393 | 398 | 404 | 426 => "cloud_away",
+        395 => "file_denied",
+        _ => return None,
+    })
+}
+
+/// `error` of a path that couldn't be resolved, saying so when that is because
+/// its drive isn't there: `Z:` that isn't connected, a disk under `/Volumes`
+/// that was taken out. Without it the file reads as deleted.
+fn no_drive(path: &str, error: String) -> String {
+    // Refused because it is on someone else's computer: that isn't asked now either.
+    if crate::path_allow::stays(Path::new(path)).is_err() {
+        return error;
+    }
+    match drive_of(path) {
+        Some(root) if !Path::new(&root).exists() => format!("drive_away: {root}: {error}"),
+        _ => error,
+    }
+}
+
+/// The drive or disk an absolute path is on, where its spelling says so.
+fn drive_of(path: &str) -> Option<String> {
+    if cfg!(windows) {
+        return windows_drive_of(path);
+    }
+    let disk = path.strip_prefix("/Volumes/")?.split('/').next()?;
+    (cfg!(target_os = "macos") && !disk.is_empty()).then(|| format!("/Volumes/{disk}"))
+}
+
+/// `Z:\`, or the share of `\\\\server\\share\\…`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_drive_of(path: &str) -> Option<String> {
+    let path = path.replace('/', "\\");
+    let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
+    let b = path.as_bytes();
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && &b[1..3] == b":\\" {
+        return Some(path[..3].to_string());
+    }
+    let mut parts = path.strip_prefix(r"\\")?.split('\\');
+    let (server, share) = (parts.next()?, parts.next()?);
+    (!server.is_empty() && !share.is_empty()).then(|| format!(r"\\{server}\{share}\"))
 }
 
 /// What `fs_stat` answers: size, kind, mtime and extension-based MIME, without reading the
@@ -106,14 +255,17 @@ pub struct FsStat {
     pub is_dir: bool,
     pub modified_ms: i64,
     pub mime: String,
+    /// Reading it would download it ([`is_online_only`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub online_only: bool,
 }
 
 /// Stat `path` (followed through symlinks the resolver has already canonicalized).
 pub async fn stat(resolve: Resolve<'_>, path: &str) -> Result<FsStat, String> {
-    let resolved = resolve(path)?;
+    let resolved = resolve(path).map_err(|e| no_drive(path, e))?;
     let meta = tokio::fs::metadata(&resolved)
         .await
-        .map_err(|e| format!("stat failed: {e}"))?;
+        .map_err(|e| format!("stat failed: {}", why(&e)))?;
     let modified_ms = meta
         .modified()
         .ok()
@@ -129,6 +281,7 @@ pub async fn stat(resolve: Resolve<'_>, path: &str) -> Result<FsStat, String> {
         is_dir: meta.is_dir(),
         modified_ms,
         mime,
+        online_only: is_online_only(&meta),
     })
 }
 
@@ -210,6 +363,39 @@ pub struct FsEntry {
     pub is_dir_legacy: bool,
     pub size: u64,
     pub modified_ms: i64,
+    /// A link to something that isn't there. Left out when it isn't one, and always
+    /// under a share.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub broken: bool,
+    /// A link (or a junction), whatever it leads to. Said and left out like `broken`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub link: bool,
+}
+
+/// Whether following a link failed because there is nothing at its end.
+pub fn leads_nowhere(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::NotFound
+}
+
+/// Whether the link `p` leads nowhere. `false` also when it would have led out of what
+/// `resolve` accepts: such a link is only ever listed as itself.
+async fn is_broken(resolve: Resolve<'_>, p: &Path) -> bool {
+    if crate::path_allow::stays(p).is_err() {
+        return false;
+    }
+    if !matches!(tokio::fs::metadata(p).await, Err(e) if leads_nowhere(&e)) {
+        return false;
+    }
+    let (Ok(to), Some(from)) = (tokio::fs::read_link(p).await, p.parent()) else {
+        return false;
+    };
+    let end = from.join(to);
+    // The nearest folder on the way that is there says where it would have led.
+    let there = end
+        .ancestors()
+        .skip(1)
+        .find(|a| std::fs::symlink_metadata(a).is_ok());
+    there.is_some_and(|a| resolve(&a.to_string_lossy()).is_ok())
 }
 
 /// List `dir`. Mirrors the desktop `fs_list` (unsorted; the caller sorts), with one difference
@@ -217,7 +403,14 @@ pub struct FsEntry {
 /// is followed only when `resolve` accepts it, so a link that leaves the allowlist (or points
 /// into the daemon's own state) is listed as itself: its name, but not the target's kind, size
 /// or mtime. A plain entry, including the data dir's own name, is listed as on the desktop.
-pub async fn list(resolve: Resolve<'_>, dir: &str) -> Result<Vec<FsEntry>, String> {
+///
+/// `tell_links`: say what is a link, and which lead nowhere. Not to a share member: beside a link that is
+/// listed as itself, it would tell them what exists outside of what is shared.
+pub async fn list(
+    resolve: Resolve<'_>,
+    dir: &str,
+    tell_links: bool,
+) -> Result<Vec<FsEntry>, String> {
     let resolved = resolve(dir)?;
     let mut rd = tokio::fs::read_dir(&resolved)
         .await
@@ -232,7 +425,9 @@ pub async fn list(resolve: Resolve<'_>, dir: &str) -> Result<Vec<FsEntry>, Strin
         let Ok(link_meta) = tokio::fs::symlink_metadata(&p).await else {
             continue;
         };
-        let meta = if link_meta.file_type().is_symlink() {
+        let is_link = link_meta.file_type().is_symlink();
+        let broken = tell_links && is_link && is_broken(resolve, &p).await;
+        let meta = if is_link {
             match resolve(&p.to_string_lossy()) {
                 Ok(real) => tokio::fs::metadata(&real).await.unwrap_or(link_meta),
                 Err(_) => link_meta,
@@ -258,6 +453,8 @@ pub async fn list(resolve: Resolve<'_>, dir: &str) -> Result<Vec<FsEntry>, Strin
             is_dir_legacy: is_dir,
             size: meta.len(),
             modified_ms,
+            broken,
+            link: tell_links && is_link,
         });
     }
     Ok(out)
@@ -381,6 +578,7 @@ pub async fn search_skipping(
     if needle.is_empty() {
         return Ok(FsSearchResult {
             matches: Vec::new(),
+            folders: Vec::new(),
             truncated: false,
         });
     }
@@ -388,6 +586,7 @@ pub async fn search_skipping(
 
     tokio::task::spawn_blocking(move || {
         let mut matches: Vec<String> = Vec::new();
+        let mut folders: Vec<String> = Vec::new();
         let mut truncated = false;
         let mut stack: Vec<PathBuf> = vec![resolved];
 
@@ -418,10 +617,18 @@ pub async fn search_skipping(
                     continue;
                 }
                 if name.to_lowercase().contains(&needle) {
-                    matches.push(entry.path().to_string_lossy().to_string());
+                    let path = entry.path().to_string_lossy().to_string();
+                    if is_dir {
+                        folders.push(path.clone());
+                    }
+                    matches.push(path);
                     if matches.len() >= cap {
                         truncated = true;
-                        return FsSearchResult { matches, truncated };
+                        return FsSearchResult {
+                            matches,
+                            folders,
+                            truncated,
+                        };
                     }
                 }
                 if is_dir {
@@ -429,7 +636,11 @@ pub async fn search_skipping(
                 }
             }
         }
-        FsSearchResult { matches, truncated }
+        FsSearchResult {
+            matches,
+            folders,
+            truncated,
+        }
     })
     .await
     .map_err(|e| format!("search join failed: {e}"))
@@ -441,8 +652,12 @@ pub async fn search_skipping(
 /// inside the allowlist. The destination must not already exist (checked in one
 /// step with the rename, so nothing written meanwhile is replaced), and a folder
 /// cannot move into itself. Returns the resolved destination.
+///
+/// `entry` resolves what is renamed, and the new name: as [`Resolve`], but a link is the
+/// link itself and not where it leads. The folder it goes to is resolved by `resolve`.
 pub async fn rename(
     resolve: Resolve<'_>,
+    entry: Resolve<'_>,
     from: &str,
     to_name: &str,
     to_dir: Option<&str>,
@@ -450,7 +665,7 @@ pub async fn rename(
     if to_name.is_empty() || to_name.contains('/') || to_name.contains('\\') {
         return Err("invalid name".to_string());
     }
-    let resolved_from = resolve(from)?;
+    let resolved_from = entry(from)?;
     let parent = match to_dir {
         Some(dir) => {
             let resolved_dir = resolve(dir)?;
@@ -465,7 +680,7 @@ pub async fn rename(
             .to_path_buf(),
     };
     let dest = parent.join(to_name);
-    let resolved_dest = resolve(&dest.to_string_lossy())?;
+    let resolved_dest = entry(&dest.to_string_lossy())?;
     if resolved_dest != resolved_from && resolved_dest.starts_with(&resolved_from) {
         return Err("cannot move a folder into itself".to_string());
     }
@@ -497,11 +712,14 @@ fn recases(from: &Path, resolved_dest: &Path, dest: &Path) -> bool {
     let (Some(old), Some(new)) = (name(from), name(dest)) else {
         return false;
     };
-    resolved_dest == from
-        && old != new
+    let respelled = old != new
         && old.to_lowercase() == new.to_lowercase()
-        && from.parent() == dest.parent()
-        && dest.symlink_metadata().is_ok_and(|m| !m.is_symlink())
+        && from.parent() == dest.parent();
+    let is_link = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.is_symlink());
+    if respelled && is_link(from) {
+        return crate::path_allow::is_same_entry(from, dest);
+    }
+    resolved_dest == from && respelled && !is_link(dest) && dest.symlink_metadata().is_ok()
 }
 
 fn path_string(p: &Path) -> String {
@@ -680,6 +898,20 @@ fn is_cross_device(e: &std::io::Error) -> bool {
     }
 }
 
+/// The cross-device move of a link: another one like it, then this one goes.
+fn relink_then_remove(src: &Path, dst: &Path) -> Result<(), MoveError> {
+    #[cfg(unix)]
+    let made = std::fs::read_link(src).and_then(|to| std::os::unix::fs::symlink(to, dst));
+    #[cfg(not(unix))]
+    let made: std::io::Result<()> = Err(std::io::ErrorKind::Unsupported.into());
+    let _ = dst;
+    made.map_err(|e| MoveError::Untouched(format!("cross-device move of a link failed: {e}")))?;
+    std::fs::remove_file(src).map_err(|e| {
+        let _ = std::fs::remove_file(dst);
+        MoveError::Untouched(format!("remove original after copy failed: {e}"))
+    })
+}
+
 /// The cross-device move. A copy that fails is removed, leaving the source
 /// untouched; only a directory whose removal fails partway leaves both.
 fn copy_then_remove(src: &Path, dst: &Path, is_dir: bool) -> Result<(), MoveError> {
@@ -690,6 +922,9 @@ fn copy_then_remove(src: &Path, dst: &Path, is_dir: bool) -> Result<(), MoveErro
             "cannot move {} into itself",
             src.display()
         )));
+    }
+    if std::fs::symlink_metadata(src).is_ok_and(|m| m.is_symlink()) {
+        return relink_then_remove(src, dst);
     }
     if is_dir {
         if let Err(e) = copy_dir_recursive(src, dst) {
@@ -834,6 +1069,22 @@ mod trash_tests {
         });
         rx.recv_timeout(Duration::from_secs(10))
             .expect("the trash mover blocked (a FIFO opened for reading?)")
+    }
+
+    #[test]
+    fn a_link_goes_to_another_file_system_as_a_link() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let at = |n: &str| tmp.path().join(n);
+        std::fs::create_dir(at("dir")).unwrap();
+        std::fs::write(at("dir/in"), "in").unwrap();
+        for (name, to) in [("folder", "dir"), ("file", "dir/in"), ("broken", "gone")] {
+            std::os::unix::fs::symlink(to, at(name)).unwrap();
+            let there = at(&format!("{name}-there"));
+            copy_then_remove(&at(name), &there, false).unwrap();
+            assert_eq!(std::fs::read_link(&there).unwrap(), Path::new(to));
+            assert!(at(name).symlink_metadata().is_err());
+        }
+        assert_eq!(std::fs::read_to_string(at("dir/in")).unwrap(), "in");
     }
 
     /// Regression: a folder renamed into its own subtree fails with EINVAL.
@@ -1019,6 +1270,42 @@ mod trash_tests {
         assert_eq!(preview_too_large_size("read failed: nope"), None);
     }
 
+    #[test]
+    fn what_windows_says_of_a_file_is_put_in_words_of_ours() {
+        assert_eq!(windows_reason(32), Some("file_in_use"));
+        assert_eq!(windows_reason(21), Some("drive_away"));
+        assert_eq!(windows_reason(362), Some("cloud_away"));
+        // Not there, not allowed: said by their own text and kind.
+        assert_eq!((windows_reason(2), windows_reason(5)), (None, None));
+        for (path, drive) in [
+            (r"Z:\work\a.pdf", Some(r"Z:\")),
+            ("z:/work/a.pdf", Some(r"z:\")),
+            (r"\\?\Z:\a", Some(r"Z:\")),
+            (r"\\nas\files\a.pdf", Some(r"\\nas\files\")),
+            ("//nas/files/a.pdf", Some(r"\\nas\files\")),
+            ("a.pdf", None),
+            ("/home/a.pdf", None),
+        ] {
+            assert_eq!(windows_drive_of(path).as_deref(), drive, "{path}");
+        }
+        // Kept online; there and pinned; an archive bit; a network drive's own.
+        assert!(online_only_attributes(0x0040_0020));
+        assert!(online_only_attributes(0x0004_0000));
+        assert!(!online_only_attributes(0x0008_0020));
+        assert!(!online_only_attributes(0x0000_1020));
+    }
+
+    #[tokio::test]
+    async fn read_says_when_it_is_not_allowed_and_keeps_the_systems_words() {
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(why(&denied).starts_with("file_denied: "));
+        let tmp = tempfile::tempdir().unwrap();
+        let gone = tmp.path().join("gone.txt");
+        let resolve = |p: &str| -> Result<PathBuf, String> { Ok(PathBuf::from(p)) };
+        let e = read(&resolve, gone.to_str().unwrap(), false).await.unwrap_err();
+        assert!(e.starts_with("read failed: ") && e.contains("(os error 2)"), "{e}");
+    }
+
     #[tokio::test]
     async fn read_refuses_a_big_file_and_stat_reports_its_size() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1028,10 +1315,16 @@ mod trash_tests {
         let small = tmp.path().join("small.txt");
         std::fs::write(&small, b"hi").unwrap();
         let resolve = |p: &str| -> Result<PathBuf, String> { Ok(PathBuf::from(p)) };
-        let e = read(&resolve, big.to_str().unwrap()).await.unwrap_err();
+        let e = read(&resolve, big.to_str().unwrap(), false).await.unwrap_err();
         assert_eq!(preview_too_large_size(&e), Some(FS_PREVIEW_MAX_BYTES + 1));
-        let ok = read(&resolve, small.to_str().unwrap()).await.unwrap();
+        let ok = read(&resolve, small.to_str().unwrap(), false).await.unwrap();
         assert_eq!(ok.bytes, b"hi");
+        let print = ok.print.clone();
+        let framed = ok.framed();
+        let note = u32::from_le_bytes(framed[..4].try_into().unwrap()) as usize;
+        let said: serde_json::Value = serde_json::from_slice(&framed[4..4 + note]).unwrap();
+        assert_eq!(said, serde_json::json!({ "mime": "text/plain", "print": print }));
+        assert_eq!(&framed[4 + note..], b"hi");
         let st = stat(&resolve, big.to_str().unwrap()).await.unwrap();
         assert_eq!(st.size, FS_PREVIEW_MAX_BYTES + 1);
         assert!(!st.is_dir);
@@ -1071,7 +1364,7 @@ mod rename_tests {
                     let start = start.clone();
                     tokio::spawn(async move {
                         start.wait().await;
-                        rename(&as_is, &from.to_string_lossy(), "to", None).await
+                        rename(&as_is, &as_is, &from.to_string_lossy(), "to", None).await
                     })
                 })
                 .collect();

@@ -12,7 +12,9 @@
 
 pub mod descriptor;
 pub mod events;
+pub mod own_port;
 pub mod registry;
+pub mod stay;
 
 #[allow(unused_imports)]
 pub use descriptor::{WindowDescriptor, WindowKind};

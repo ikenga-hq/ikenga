@@ -19,6 +19,7 @@ use tokio::sync::oneshot;
 use tokio::time::{timeout, Duration};
 
 use crate::commands::db::PaDb;
+use crate::server::shared::claude_sessions::{past, wsl_record::InWsl};
 use crate::iyke::hook_settings::GATE_HOLD_SECS;
 use crate::server::shared::hook_settings as hook_doc;
 use crate::server::shared::notifications::hook_ask;
@@ -70,6 +71,38 @@ pub struct HookPayload {
 #[derive(Debug, Clone, Deserialize)]
 pub struct HookEventQuery {
     pub terminal: Option<String>,
+    /// `wsl`: through Windows' own curl (`hook_settings::wsl_command`).
+    pub from: Option<String>,
+}
+
+/// Which session began or ended in a terminal in WSL, and where its record is. Not a
+/// `hooks://event`, and nothing else here hears of it: those that do take a session's beginning
+/// for a sign that its permission requests get here too, and type into the terminal while there
+/// is none.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SessionPlace {
+    pub terminal: Option<String>,
+    pub event: Option<String>,
+    pub session: Option<String>,
+    pub record: Option<String>,
+    pub cwd: Option<String>,
+    pub distro: Option<String>,
+    /// `false` only from the daemon, for its own terminals.
+    pub wsl: bool,
+}
+
+impl SessionPlace {
+    fn of(p: &HookPayload, distro: Option<String>) -> Self {
+        SessionPlace {
+            terminal: p.ikenga_terminal_id.clone(),
+            event: p.hook_event_name.clone(),
+            session: p.session_id.clone(),
+            record: p.transcript_path.clone(),
+            cwd: p.cwd.clone(),
+            distro,
+            wsl: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -286,7 +319,7 @@ fn record_terminal_prompt(app: &AppHandle, payload: &HookPayload) {
 }
 
 /// The app's `PaDb`, if managed yet.
-fn app_db(app: &AppHandle) -> Option<Arc<PaDb>> {
+pub(super) fn app_db(app: &AppHandle) -> Option<Arc<PaDb>> {
     app.try_state::<Arc<PaDb>>().map(|db| db.inner().clone())
 }
 
@@ -301,16 +334,37 @@ fn mint_request_id() -> String {
     )
 }
 
+/// Somebody's text, though by our own hook: only what can be the name of one.
+fn distro_in(headers: &axum::http::HeaderMap) -> Option<String> {
+    let name = headers.get(crate::iyke::hook_settings::WSL_HEADER)?.to_str().ok()?;
+    crate::server::shared::wsl_health::valid_distro_name(name).then(|| name.to_string())
+}
+
 /// Post route handler: POST /iyke/hooks/event
 pub async fn post_hook_event(
     Extension(app): Extension<AppHandle>,
     Query(query): Query<HookEventQuery>,
+    headers: axum::http::HeaderMap,
     Json(mut payload): Json<HookPayload>,
 ) -> impl IntoResponse {
     // The query parameter is authoritative: the settings file is generated
     // per-terminal and the URL it POSTs to carries `?terminal=<id>`.
     if payload.ikenga_terminal_id.is_none() {
         payload.ikenga_terminal_id = query.terminal.clone();
+    }
+    if query.from.as_deref() == Some("wsl") {
+        let place = SessionPlace::of(&payload, distro_in(&headers));
+        let _ = app.emit("hooks://place", &place);
+        if let (Some(db), Some(record), Some(session)) =
+            (app_db(&app), place.record, place.session)
+        {
+            let at = InWsl { distro: place.distro, record };
+            tokio::spawn(async move {
+                let event = place.event.unwrap_or_default();
+                past::hear(&db, at, &session, place.cwd.as_deref(), &event).await;
+            });
+        }
+        return (StatusCode::OK, Json(serde_json::json!({ "continue": true })));
     }
 
     // First of all, before anything here waits: Claude draws its prompt once
@@ -723,6 +777,21 @@ pub async fn get_hook_events() -> impl IntoResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_distribution_has_the_name_of_one() {
+        let of = |name: &'static str| {
+            let mut all = axum::http::HeaderMap::new();
+            let name = axum::http::HeaderValue::from_static(name);
+            all.insert(crate::iyke::hook_settings::WSL_HEADER, name);
+            distro_in(&all)
+        };
+        assert_eq!(of("Ubuntu-24.04").as_deref(), Some("Ubuntu-24.04"));
+        for bad in ["", "-d", "a b", "a;b"] {
+            assert_eq!(of(bad), None, "{bad}");
+        }
+        assert_eq!(distro_in(&axum::http::HeaderMap::new()), None);
+    }
 
     #[test]
     fn test_hook_payload_defensive_parse() {

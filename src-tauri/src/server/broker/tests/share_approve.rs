@@ -67,6 +67,7 @@ impl ChildLauncher for RecordingLauncher {
             });
             Ok(LaunchedChild {
                 addr,
+                read_only: false,
                 process: Box::new(FakeProcess::default()),
             })
         })

@@ -15,6 +15,11 @@ pub const RESOLVED_DEFAULT_FIELDS: &[&str] = &[
     "engines.agentEnvironment",
     "engines.agentWslDistro",
     "engines.resumeTerminals",
+    "engines.claudeTerminalsAsk",
+    "engines.claudeModel",
+    "engines.claudeEffort",
+    "engines.claudeConversationMode",
+    "engines.claudeTerminalMode",
     "workspace.userName",
     "workspace.claudeBrowserMode",
     "workspace.claudeWatchEnabled",
@@ -47,8 +52,14 @@ pub const SECTION_NAMES: [&str; 9] = [
 ];
 
 /// What a project's file may not set for whoever opens it. A project can come
-/// from someone else, so what a terminal starts with is among them.
+/// from someone else, so what a terminal starts with is among them, and how
+/// Claude Code starts.
 pub const PERSONAL_ONLY_FIELDS: &[&str] = &[
+    "engines.claudeTerminalsAsk",
+    "engines.claudeModel",
+    "engines.claudeEffort",
+    "engines.claudeConversationMode",
+    "engines.claudeTerminalMode",
     "engines.defaultShellId",
     "engines.customShellProfiles",
     "workspace.userName",
@@ -74,6 +85,33 @@ pub const PROJECT_ONLY_FIELDS: &[&str] = &[
     "workspace.lastAgent.kind",
     "workspace.lastAgent.customCommand",
 ];
+
+/// What Claude Code takes for `--effort`. Which of them do something is the model's affair.
+pub const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
+/// How a new conversation starts, by Claude Code's own names for its modes.
+pub const CLAUDE_CONVERSATION_MODES: &[&str] = &[
+    "default",
+    "acceptEdits",
+    "auto",
+    "plan",
+    "bypassPermissions",
+];
+
+/// How a Claude terminal that asks starts; `null` is as Claude Code's own settings say.
+/// Skipping everything isn't among them: that is `engines.claudeTerminalsAsk`.
+pub const CLAUDE_TERMINAL_MODES: &[&str] = &["default", "acceptEdits", "auto", "plan"];
+
+/// Something that can be a model's name. It ends up on a command line, where it must
+/// not pass for an option.
+pub fn is_model_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:/@[]-".contains(&b))
+}
 
 pub fn is_project_only_field(path: &str) -> bool {
     PROJECT_ONLY_FIELDS.contains(&path)
@@ -298,7 +336,12 @@ impl SettingsDocument {
             }
         }
         if result.get_field("workspace.explorerSections").is_none() {
-            let _ = result.set_field("workspace.explorerSections", default_explorer_sections());
+            let sections = if self.has_been_used() {
+                explorer_sections(&SECTIONS_BEFORE)
+            } else {
+                explorer_sections(&SECTIONS)
+            };
+            let _ = result.set_field("workspace.explorerSections", sections);
         }
         if result.get_field("workspace.onboarding").is_none() {
             let _ = result.set_field("workspace.onboarding", default_onboarding());
@@ -310,6 +353,46 @@ impl SettingsDocument {
             );
         }
         result
+    }
+
+    /// Whether someone has got past first run here. Until then every way into the app
+    /// leads there. Mirrors `normalizeOnboarding` in `shell-store.ts`.
+    fn has_been_used(&self) -> bool {
+        let Some(first_run) = self.get_field("workspace.onboarding") else {
+            return false;
+        };
+        if first_run["completedAt"].is_number() || first_run["mode"] == "edit" {
+            return true;
+        }
+        // Before version 4 one could answer or skip every step and never press the last
+        // button. The closing page had nothing to answer; every version asked six.
+        if first_run["version"].as_u64().is_some_and(|v| v >= 4) {
+            return false;
+        }
+        let Some(steps) = first_run["steps"].as_object() else {
+            return false;
+        };
+        let mut asked = steps
+            .iter()
+            .filter(|(id, _)| !matches!(id.as_str(), "done" | "summary"))
+            .map(|(_, step)| matches!(step["status"].as_str(), Some("completed" | "skipped")));
+        asked.clone().count() >= 6 && asked.all(|passed| passed)
+    }
+
+    /// Change the document as `change` does. If that is what ends first run, keep the
+    /// order of the sidebar's sections with it: from then on only what is stored tells
+    /// someone new from someone who was here before the order changed.
+    pub fn edit<T>(
+        &mut self,
+        change: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let was_new = !self.has_been_used();
+        let done = change(self)?;
+        let stored = self.get_field("workspace.explorerSections").is_some();
+        if was_new && self.has_been_used() && !stored {
+            self.set_field("workspace.explorerSections", explorer_sections(&SECTIONS))?;
+        }
+        Ok(done)
     }
 
     pub fn project_overlay(&self) -> Self {
@@ -511,6 +594,11 @@ pub fn is_known_field(path: &str) -> bool {
             | "engines.agentEnvironment"
             | "engines.agentWslDistro"
             | "engines.resumeTerminals"
+            | "engines.claudeTerminalsAsk"
+            | "engines.claudeModel"
+            | "engines.claudeEffort"
+            | "engines.claudeConversationMode"
+            | "engines.claudeTerminalMode"
             | "workspace.userName"
             | "workspace.claudeBrowserMode"
             | "workspace.claudeWatchEnabled"
@@ -553,6 +641,9 @@ fn validate_field(path: &str, value: &Value) -> Result<(), String> {
             "engines.defaultEngineId"
                 | "engines.defaultShellId"
                 | "engines.agentWslDistro"
+                | "engines.claudeModel"
+                | "engines.claudeEffort"
+                | "engines.claudeTerminalMode"
                 | "workspace.lastAgent.kind"
                 | "workspace.lastAgent.customCommand"
                 | "storage.screenshotDirectory"
@@ -575,7 +666,14 @@ fn validate_field(path: &str, value: &Value) -> Result<(), String> {
         }
         "engines.customShellProfiles" => ensure_array(value, &invalid),
         "engines.agentEnvironment" => ensure_enum(value, &["native", "wsl"], &invalid),
-        "engines.resumeTerminals" => ensure_bool(value, &invalid),
+        "engines.resumeTerminals" | "engines.claudeTerminalsAsk" => ensure_bool(value, &invalid),
+        "engines.claudeModel" => match value.as_str() {
+            Some(name) if is_model_name(name) => Ok(()),
+            _ => Err(invalid),
+        },
+        "engines.claudeEffort" => ensure_enum(value, CLAUDE_EFFORTS, &invalid),
+        "engines.claudeConversationMode" => ensure_enum(value, CLAUDE_CONVERSATION_MODES, &invalid),
+        "engines.claudeTerminalMode" => ensure_enum(value, CLAUDE_TERMINAL_MODES, &invalid),
         "workspace.userName" | "storage.screenshotDirectory" => ensure_string(value, &invalid),
         "workspace.claudeBrowserMode" => ensure_enum(value, &["layered", "roots"], &invalid),
         "workspace.claudeWatchEnabled"
@@ -696,6 +794,11 @@ pub fn default_value(path: &str) -> Option<Value> {
         "engines.customShellProfiles" => Some(Value::Array(Vec::new())),
         "engines.agentEnvironment" => Some(Value::String("native".to_string())),
         "engines.resumeTerminals" => Some(Value::Bool(true)),
+        "engines.claudeTerminalsAsk" => Some(Value::Bool(false)),
+        "engines.claudeModel" | "engines.claudeEffort" | "engines.claudeTerminalMode" => {
+            Some(Value::Null)
+        }
+        "engines.claudeConversationMode" => Some(Value::String("default".to_string())),
         "workspace.userName" => Some(Value::String(String::new())),
         "workspace.claudeBrowserMode" => Some(Value::String("layered".to_string())),
         "workspace.claudeWatchEnabled" => Some(Value::Bool(true)),
@@ -720,17 +823,40 @@ pub fn default_value(path: &str) -> Option<Value> {
     }
 }
 
-fn default_explorer_sections() -> Value {
-    serde_json::json!([
-        { "id": "files", "source": "shell", "order": 0, "collapsed": false },
-        { "id": "artifacts", "source": "shell", "order": 1, "collapsed": false },
-        { "id": "sessions", "source": "shell", "order": 2, "collapsed": false },
-        { "id": "ngwa-project", "source": "shell", "order": 3, "collapsed": true },
-        { "id": "automations", "source": "shell", "order": 4, "collapsed": false },
-        { "id": "todos", "source": "shell", "order": 5, "collapsed": true },
-        { "id": "scratchpads", "source": "shell", "order": 6, "collapsed": true },
-        { "id": "views", "source": "shell", "order": 7, "collapsed": true }
-    ])
+/// The Project sidebar's sections and whether each starts closed, as in
+/// `shell-store.ts`.
+const SECTIONS: [(&str, bool); 8] = [
+    ("files", false),
+    ("sessions", false),
+    ("artifacts", false),
+    ("todos", true),
+    ("scratchpads", true),
+    ("automations", false),
+    ("ngwa-project", true),
+    ("views", true),
+];
+
+/// What they were until 0.36. Whoever used Ikenga then and never moved one has
+/// nothing stored, and keeps this.
+const SECTIONS_BEFORE: [(&str, bool); 8] = [
+    ("files", false),
+    ("artifacts", false),
+    ("sessions", false),
+    ("ngwa-project", true),
+    ("automations", false),
+    ("todos", true),
+    ("scratchpads", true),
+    ("views", true),
+];
+
+fn explorer_sections(sections: &[(&str, bool)]) -> Value {
+    sections
+        .iter()
+        .enumerate()
+        .map(|(order, (id, collapsed))| {
+            serde_json::json!({ "id": id, "source": "shell", "order": order, "collapsed": collapsed })
+        })
+        .collect()
 }
 
 fn default_onboarding() -> Value {
@@ -1270,6 +1396,31 @@ mod tests {
     }
 
     #[test]
+    fn how_claude_starts_takes_only_what_claude_does() {
+        let ok = |field, value: Value| validate_field(field, &value).is_ok();
+        for (field, good, bad) in [
+            ("engines.claudeModel", "claude-opus-5-5[1m]", "--resume"),
+            ("engines.claudeEffort", "xhigh", "ultracode"),
+            (
+                "engines.claudeConversationMode",
+                "bypassPermissions",
+                "autoReview",
+            ),
+            (
+                "engines.claudeTerminalMode",
+                "acceptEdits",
+                "bypassPermissions",
+            ),
+        ] {
+            assert!(ok(field, good.into()), "{field} {good}");
+            assert!(!ok(field, bad.into()), "{field} {bad}");
+            assert!(is_personal_only_field(field), "{field}");
+        }
+        assert!(ok("engines.claudeModel", Value::Null));
+        assert!(!ok("engines.claudeConversationMode", Value::Null));
+    }
+
+    #[test]
     fn dynamic_legacy_values_keep_nested_shape() {
         let mut document = SettingsDocument::default();
         apply_legacy_value(
@@ -1562,5 +1713,121 @@ mod tests {
             read_legacy_value(&document, "artifact-grid:show-resolved:/work/a").as_deref(),
             Some("1")
         );
+    }
+
+    fn order(document: &SettingsDocument) -> Vec<String> {
+        let sections = document
+            .resolved()
+            .get_field("workspace.explorerSections")
+            .cloned()
+            .unwrap();
+        let ids = sections.as_array().unwrap().iter();
+        ids.map(|s| s["id"].as_str().unwrap().to_string()).collect()
+    }
+    const ORDER: [&str; 4] = ["files", "sessions", "artifacts", "todos"];
+    const ORDER_BEFORE: [&str; 4] = ["files", "artifacts", "sessions", "ngwa-project"];
+
+    fn with_first_run(first_run: Value) -> SettingsDocument {
+        let mut document = SettingsDocument::default();
+        document
+            .set_field("workspace.onboarding", first_run)
+            .unwrap();
+        document
+    }
+
+    #[test]
+    fn the_sidebars_new_order_is_for_who_starts_fresh() {
+        let old_steps = |status: &str| {
+            let names = ["welcome", "agent", "roots", "packages", "connectors", "scaffolding"];
+            let steps: Map<String, Value> = names
+                .iter()
+                .map(|n| (n.to_string(), serde_json::json!({ "status": status })))
+                .collect();
+            serde_json::json!({ "version": 3, "completedAt": null, "steps": steps })
+        };
+        for (what, document, expected) in [
+            ("nothing stored", SettingsDocument::default(), ORDER),
+            (
+                "in the middle of first run",
+                with_first_run(serde_json::json!({ "version": 4, "completedAt": null })),
+                ORDER,
+            ),
+            (
+                "finished, and never moved a section",
+                with_first_run(serde_json::json!({ "version": 4, "completedAt": 5 })),
+                ORDER_BEFORE,
+            ),
+            (
+                "doing it again from Settings",
+                with_first_run(serde_json::json!({ "version": 4, "completedAt": null, "mode": "edit" })),
+                ORDER_BEFORE,
+            ),
+            ("skipped every old step", with_first_run(old_steps("skipped")), ORDER_BEFORE),
+            ("left the old steps", with_first_run(old_steps("pending")), ORDER),
+        ] {
+            assert_eq!(order(&document)[..4], expected, "{what}");
+        }
+    }
+
+    #[test]
+    fn who_starts_fresh_keeps_the_new_order_after_first_run() {
+        let mut document = SettingsDocument::default();
+        for raw in [
+            r#"{"version":4,"startedAt":1,"completedAt":null}"#,
+            r#"{"version":4,"startedAt":1,"completedAt":2}"#,
+            r#"{"version":4,"startedAt":1,"completedAt":2,"mode":"edit"}"#,
+        ] {
+            document
+                .edit(|d| apply_legacy_value(d, "onboarding.state", raw))
+                .unwrap();
+            assert_eq!(order(&document)[..4], ORDER, "{raw}");
+        }
+    }
+
+    #[test]
+    fn first_run_ends_finished_and_in_the_new_order_whichever_save_comes_last() {
+        let engine = |done: &str| {
+            format!(
+                r#"{{"version":4,"completedAt":{done},"steps":{{"engine":{{"status":"completed"}}}}}}"#
+            )
+        };
+        let finished = r#"{"version":4,"completedAt":2,"steps":{}}"#.to_string();
+        // What is saved after the end carries the end with it.
+        for saves in [[engine("null"), finished.clone()], [finished, engine("2")]] {
+            let mut document = SettingsDocument::default();
+            for raw in &saves {
+                document
+                    .edit(|d| apply_legacy_value(d, "onboarding.state", raw))
+                    .unwrap();
+            }
+            assert!(document.has_been_used());
+            assert_eq!(order(&document)[..4], ORDER);
+        }
+    }
+
+    #[test]
+    fn a_later_change_never_reorders_the_sidebar_of_who_was_here() {
+        let done = serde_json::json!({ "version": 4, "completedAt": 5 });
+        let mut document = with_first_run(done.clone());
+        document
+            .edit(|d| d.set_field("workspace.userName", serde_json::json!("Ada")))
+            .unwrap();
+        document
+            .edit(|d| d.set_field("workspace.onboarding", done.clone()))
+            .unwrap();
+        assert_eq!(order(&document)[..4], ORDER_BEFORE);
+
+        // Nor of someone who arranged it before the end of first run.
+        let mine = serde_json::json!([
+            { "id": "views", "source": "shell", "order": 0, "collapsed": false }
+        ]);
+        let mut document = SettingsDocument::default();
+        document
+            .set_field("workspace.explorerSections", mine)
+            .unwrap();
+        document
+            .edit(|d| d.set_field("workspace.onboarding", done))
+            .unwrap();
+        assert_eq!(order(&document), ["views"]);
     }
 }

@@ -886,11 +886,14 @@ fn extract_tarball(src: &Path, dest_dir: &Path) -> AnyResult<()> {
 
 #[tauri::command]
 pub fn pkg_settings_set(
+    settings: State<'_, PkgSettingsState>,
     db: State<'_, Arc<crate::commands::db::PaDb>>,
     pkg_id: String,
     key: String,
     value: serde_json::Value,
 ) -> Result<(), String> {
+    let schema = settings.0.schema_for(&pkg_id);
+    crate::pkg::settings_values::check_writable(&pkg_id, schema.as_deref(), &key)?;
     let db_clone = db.inner().clone();
     tauri::async_runtime::block_on(async move {
         crate::pkg::settings_values::set(&db_clone, &pkg_id, &key, &value).await

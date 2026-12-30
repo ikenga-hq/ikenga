@@ -3,9 +3,12 @@
 // in two lines offers "Read it all" (the panel) in place of Allow: nobody
 // should allow a command they were only shown the start of.
 
+import { useQueryClient } from '@tanstack/react-query';
 import { type FocusEvent, useLayoutEffect, useRef } from 'react';
+import { hasOwnAnswer, OwnAnswer } from '@/components/own-answer';
 import { runCommand } from '@/lib/keymap/commands';
 import { askOf, type NeedsYou, requestSentence } from '@/lib/queries/needs-you';
+import { invalidateSpending } from '@/lib/queries/spending';
 import { formatRelativeTime } from '@/lib/relative-time';
 import { useShellStore } from '@/lib/shell/shell-store';
 import type { NotificationRow } from '@/lib/tauri-cmd';
@@ -68,7 +71,9 @@ function NeedsRow({
 	answers: Answers;
 	onAct: (id: RowButton['id']) => void;
 }) {
-	const isAsk = row.kind === 'permission';
+	const qc = useQueryClient();
+	const own = hasOwnAnswer(row);
+	const isAsk = row.kind === 'permission' && !own;
 	const ask = askOf(row);
 	const whole = !isAsk || readsWhole(row);
 	const over = answers.isOver(row);
@@ -128,6 +133,14 @@ function NeedsRow({
 				<p role="status" className="flex h-8 items-center text-[13px] text-muted-foreground">
 					{outcome.state === 'sending' ? SENDING[outcome.decision] : DONE[outcome.decision]}
 				</p>
+			) : own && row.can_decide !== false && !over ? (
+				<OwnAnswer row={row} onAnswered={() => void invalidateSpending(qc)}>
+					{offered.map((b) => (
+						<PanelButton key={b.id} kind="quiet" onClick={() => onAct(b.id)}>
+							{b.label}
+						</PanelButton>
+					))}
+				</OwnAnswer>
 			) : (
 				<div className="flex flex-wrap items-center gap-2">
 					{/* Quiet first, so the main answer is always at the edge. */}

@@ -184,6 +184,7 @@ mod tests {
                 crate::executor::ExecutorTier::T0,
             )),
             chi: Arc::new(super::super::rpc_local::DaemonChi::host()),
+            text_searches: Arc::default(),
             events,
             term_hooks: super::super::term_hooks::TermHooks::new(
                 Some(dir),

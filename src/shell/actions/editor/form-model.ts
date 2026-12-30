@@ -70,7 +70,7 @@ export const PLACEMENT_LABELS: Readonly<Record<PlacementId, string>> = {
  *  text so a save can't silently target a section id that doesn't exist. */
 export const SECTION_CHOICES: readonly { id: string; label: string }[] = [
 	{ id: 'automations', label: 'Automations' },
-	{ id: 'ngwa-project', label: 'Ngwa (project)' },
+	{ id: 'ngwa-project', label: 'Equipment' },
 	{ id: 'files', label: 'Files' },
 	{ id: 'artifacts', label: 'Artifacts' },
 	{ id: 'session', label: 'Sessions' },

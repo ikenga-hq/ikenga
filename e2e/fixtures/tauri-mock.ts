@@ -24,7 +24,8 @@
 import type { Page } from '@playwright/test';
 
 /** Serialisable command → response table. A value of the shape
- *  `{ __error: 'msg' }` makes the command reject with that message; one of
+ *  `{ __error: 'msg' }` makes the command reject with that message,
+ *  `{ __pending: true }` never answer; one of
  *  the shape `{ __byArg: { key, values, fallback } }` answers by the value of
  *  the argument `key` (`values[arg]`, else `fallback`); a non-string argument
  *  is matched by its JSON (e.g. SQLite `values` `["terminal.tabs"]`). */
@@ -511,6 +512,7 @@ function installInPage(payload: InitPayload): void {
 				v = arg !== undefined && Object.hasOwn(spec.values, arg) ? spec.values[arg] : spec.fallback;
 			}
 			if (v && typeof v === 'object' && '__error' in v) throw new Error(String(v.__error));
+			if (v && typeof v === 'object' && '__pending' in v) return new Promise(() => {});
 			// Fresh copy per call so a consumer mutating a response can't leak
 			// into the next caller.
 			return v === undefined ? null : JSON.parse(JSON.stringify(v));

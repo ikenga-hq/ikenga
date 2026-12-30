@@ -167,7 +167,8 @@ impl Drop for IykeRuntime {
         if let Ok(entries) = std::fs::read_dir(&self.app_local_data_dir) {
             for entry in entries.flatten() {
                 if let Some(name) = entry.file_name().to_str() {
-                    if name.starts_with("claude-hooks-") && name.ends_with(".json") {
+                    let ours = name.ends_with(".json") || name.ends_with(".hdr");
+                    if name.starts_with("claude-hooks-") && ours {
                         let _ = std::fs::remove_file(entry.path());
                     }
                 }

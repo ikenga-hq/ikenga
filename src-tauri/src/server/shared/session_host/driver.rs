@@ -13,7 +13,10 @@ use tokio::sync::mpsc;
 use super::files::Attachment;
 use super::terminal::Procs;
 use crate::server::shared::acp_mode::AcpSessionMode;
+use crate::server::shared::ai_account::Gateway;
 use crate::server::shared::chi_exec::ChiEnv;
+use crate::server::shared::service_access::GithubPass;
+use crate::server::shared::spending::Billing;
 
 /// What an engine can do. The view leaves out a control the engine can't
 /// honour, rather than showing it disabled.
@@ -40,6 +43,13 @@ pub struct StartSpec {
     /// The session's own attachments: readable without asking, and nothing
     /// else outside its folder is.
     pub attachments_dir: Option<PathBuf>,
+    /// What the process may spend before it has to stop. Only for an engine
+    /// that [`Driver::has_budget`].
+    pub max_budget_usd: Option<f64>,
+    /// For a run on a shared key.
+    pub gateway: Option<Gateway>,
+    /// Its way to GitHub, when that is connected.
+    pub github: Option<GithubPass>,
 }
 
 /// The engine's own screen, continuing a conversation.
@@ -71,6 +81,8 @@ pub enum TurnEnd {
 pub enum DriverEvent {
     /// The engine named its session (the id a resume needs).
     Session { external_id: String },
+    /// Who pays for what it does.
+    Billing(Billing),
     /// Conversation content: an ACP `SessionUpdate`, or an Ikenga event.
     Event(Value),
     /// The engine changed its own permission mode (leaving plan mode).
@@ -131,13 +143,25 @@ pub(crate) trait Driver: Send + Sync {
         out: EventSink,
     ) -> BoxFuture<'a, Result<Box<dyn LiveEngine>, String>>;
     /// The models it can use in `cwd`, as `set_model` takes them. Empty for
-    /// an engine that can't say.
+    /// an engine that can't say. `shared`: with the key that is shared for it.
     fn models<'a>(
         &'a self,
         _env: &'a ChiEnv,
         _cwd: &'a str,
+        _shared: bool,
     ) -> BoxFuture<'a, Result<Vec<String>, String>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+    /// Whether it can be told what it may spend. Any other engine is only
+    /// held between turns: a turn of its can end past the limit.
+    fn has_budget(&self) -> bool {
+        false
+    }
+    /// Whose models `model` is one of: `anthropic`, `openai`, …
+    fn provider(&self, model: Option<&str>) -> String;
+    /// Who will pay in `cwd`, before it has run there.
+    fn billing<'a>(&'a self, _env: &'a ChiEnv, _cwd: &'a str) -> BoxFuture<'a, Billing> {
+        Box::pin(async { Billing::Unknown })
     }
     /// End a process of an earlier server, by its recorded pid. It may be
     /// long gone and the pid another program's, so only one that is
@@ -188,6 +212,10 @@ pub trait LiveEngine: Send + Sync {
         text: &'a str,
         attachments: &'a [Attachment],
     ) -> BoxFuture<'a, Result<(), String>>;
+    /// `path` as this engine finds it.
+    fn path(&self, path: &Path) -> String {
+        path.display().to_string()
+    }
     fn interrupt(&self) -> Result<(), String>;
     fn answer_ask(&self, request_id: &str, allow: bool, reason: &str) -> Result<(), String>;
     fn answer_question(&self, request_id: &str, answers: &Map<String, Value>)

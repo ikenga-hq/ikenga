@@ -13,6 +13,7 @@
 
 /// What keeps a daemon active for its idle timeout: PTYs, open WebSockets,
 /// recent requests (§5 row 13).
+pub mod access_part;
 pub mod activity;
 /// T1 request → principal: `PrincipalCtx`, the resolver list, sessions,
 /// `/auth/*` (G-PRINCIPAL §2; WP-20 slice 3). Linux-only, like T1.
@@ -70,6 +71,7 @@ mod rpc_sessions;
 mod session_files;
 mod rpc_shell;
 pub mod shared;
+pub mod spending_channel;
 pub mod static_files;
 /// `ikenga-server supervise`: a minimal init that keeps detached runs alive
 /// across server restarts where there is no systemd (containers). Linux-only.
@@ -202,6 +204,10 @@ pub struct T1ServeOptions {
     /// `--expected-uid` (hidden, with `--principal-child`): the uid the
     /// child's probe requires it is running as.
     pub expected_uid: Option<u32>,
+    /// `--read-only` (hidden, with `--principal-child`): the account's access
+    /// has ended (`access::people`). This child only shows its shared
+    /// projects to the people they are shared with, and starts nothing.
+    pub read_only: bool,
     /// The captured first-admin bootstrap (§7.4).
     pub bootstrap_admin: Option<BootstrapCredentials>,
     /// `--public-url` / `IKENGA_PUBLIC_URL` (G-ACCESS §3.3 rule 1): the base
@@ -237,6 +243,7 @@ impl T1ServeOptions {
                 .clamp(1, crate::access::MAX_INVITE_TTL_DAYS),
             member_invites_create_accounts: self.member_invites_create_accounts,
             file_links: self.file_links,
+            read_only: self.read_only,
         }
     }
 }
@@ -303,6 +310,9 @@ pub struct AppState {
     /// ever reachable from the process that started it. Share-mode clones of
     /// `AppState` keep the same `Arc`.
     pub(crate) chi: Arc<rpc_local::DaemonChi>,
+    /// The searches in files that are running. A share-mode clone keeps the same
+    /// `Arc`: the limits are for everyone together.
+    pub(crate) text_searches: Arc<shared::fs_text::Searches>,
     /// The daemon's counterpart of the desktop's `app.emit` (see
     /// `server::events`): arms that mirror a desktop emit publish here, and
     /// `/ws/events` relays it to browsers. One per process — under T1, one
@@ -323,6 +333,26 @@ pub struct AppState {
     pub(crate) sidecars: Arc<shared::pkg_helpers::DaemonSidecarManager>,
     /// App lock state and PIN record scoped to this daemon's `--data-dir` (WP-C).
     pub(crate) app_lock: Arc<shared::app_lock::AppLockState>,
+}
+
+impl AppState {
+    /// An error as someone the project is shared with may read it. Where the Owner's own
+    /// files are is not theirs to know, and a text can name one.
+    pub(crate) fn told_in_share(&self, error: String) -> String {
+        if !self.path_guard.is_share() {
+            return error;
+        }
+        let private = [
+            self.config.data_dir.clone(),
+            self.home.as_ref().map(|h| h.join(".ikenga")),
+        ];
+        let names = |p: &PathBuf| error.contains(p.to_string_lossy().as_ref());
+        if private.iter().flatten().any(names) {
+            tracing::info!(%error, "not told in a share");
+            return "it could not be read".to_string();
+        }
+        error
+    }
 }
 
 /// Compare two secrets without leaking their common prefix through timing.
@@ -695,6 +725,9 @@ async fn auth_middleware(
         push::outbox::EVENTS_PATH
             | crate::access::audit::child::EVENTS_PATH
             | crate::access::audit::child::ACK_PATH
+            | spending_channel::EVENTS_PATH
+            | spending_channel::OUTCOME_PATH
+            | access_part::PART_PATH
     ) {
         next.run(req).await
     } else {
@@ -1035,10 +1068,15 @@ fn build_router(
         asks.sweep_orphans();
         term_hooks.attach_asks(asks);
     }
+    spending_channel::serve_here(&access, pa_db.clone(), events.clone());
     let app_lock = Arc::new(shared::app_lock::AppLockState::new());
     if let Some(ref data_dir) = config.data_dir {
-        tokio::spawn(shared::changes::copies::sweep_daily(data_dir.clone()));
-        app_lock.configure(data_dir.join(shared::app_lock::CONFIG_FILENAME));
+        // A read-only child keeps everything as it was, and has nobody who
+        // could unlock it.
+        if !access.options.read_only {
+            tokio::spawn(shared::changes::copies::sweep_daily(data_dir.clone()));
+            app_lock.configure(data_dir.join(shared::app_lock::CONFIG_FILENAME));
+        }
         let ticker_lock = Arc::clone(&app_lock);
         let ticker_events = events.clone();
         tokio::spawn(async move {
@@ -1063,7 +1101,14 @@ fn build_router(
             grants: Default::default(),
         };
         let limits = Default::default();
-        chi.host_sessions(db.clone(), dir, home.clone(), limits, Arc::new(terminals));
+        chi.host_sessions(
+            db.clone(),
+            dir,
+            home.clone(),
+            limits,
+            Arc::new(terminals),
+            !access.options.read_only,
+        );
     }
 
     let state = Arc::new(AppState {
@@ -1081,6 +1126,7 @@ fn build_router(
         store,
         secrets,
         chi,
+        text_searches: Arc::default(),
         events,
         term_hooks,
         update,
@@ -1184,6 +1230,15 @@ fn build_router(
                 crate::access::audit::child::ACK_PATH,
                 post(crate::access::audit::child::ack_handler),
             )
+            .route(
+                spending_channel::EVENTS_PATH,
+                get(spending_channel::events_handler),
+            )
+            .route(
+                spending_channel::OUTCOME_PATH,
+                post(spending_channel::outcome_handler),
+            )
+            .route(access_part::PART_PATH, get(access_part::handler))
             // box-files WP-16: the bytes of one outside link, for the
             // broker's `/s/<token>/{view,download}` only (`internal`
             // class). Outside the app-lock gate (a link is revoked, not
@@ -1409,6 +1464,11 @@ async fn serve_single_tenant(mut config: ServerConfig, mode: SingleTenant) -> an
         if chi_cache.is_dir() {
             shared::chi_exec::ensure_detached_sweep(db.clone(), chi_cache);
         }
+        // Nothing to tidy where there is no database yet, and none is made for that.
+        if data_dir.join("ikenga.db").is_file() {
+            let costs = db.clone();
+            tokio::spawn(async move { shared::session_costs::tidy(&costs).await });
+        }
         pa_db = Some(db);
     } else {
         warn!(
@@ -1465,6 +1525,14 @@ async fn serve_single_tenant(mut config: ServerConfig, mode: SingleTenant) -> an
             push::install_hub(hub);
             push::events::spawn_bridge();
         }
+    }
+    // Somebody has to have the limits: without a data folder there are none.
+    if mode.principal_child || access.store().is_some() {
+        let mut spending = shared::spending::Spending::default();
+        if mode.principal_child {
+            spending = spending.with_accounts();
+        }
+        shared::spending::install(Arc::new(spending));
     }
     // Bound before the router is built so the router's config carries the REAL
     // port (a principal child asks for 0): the terminals' claude hooks are

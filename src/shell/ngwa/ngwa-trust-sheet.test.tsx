@@ -152,8 +152,8 @@ describe('the approval sheet', () => {
 
 		const sheet = screen.getByRole('dialog', { name: 'Allow Test Package to run?' });
 		for (const [says, exact] of [
-			['Run a program on this computer', 'cargo build'],
-			['Write files outside its own folder', '/var/log'],
+			['Run a program, with access to your files', 'cargo build'],
+			['Says it writes files outside its own folder', '/var/log'],
 			['Says it uses a website', 'api.github.com'],
 			['Read a saved key, by name', 'SECRET_TOKEN'],
 		]) {
@@ -355,7 +355,7 @@ describe('the approval sheet on a server that doesn’t check packages', () => {
 			<NgwaTrustSheet open={true} onOpenChange={vi.fn()} item={item} mode="review" />
 		);
 		expect(document.body.textContent).toMatch(
-			/It does not ask to run programs, to write files outside its own folder or to read your saved keys/
+			/It does not ask to run programs or to read your saved keys/
 		);
 		expect(document.body.querySelector<HTMLButtonElement>('[data-act="grant"]')?.disabled).toBe(
 			true

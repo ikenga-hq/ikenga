@@ -3,12 +3,132 @@
   "kind": "ikenga.changelog",
   "source": {
     "repo": "ikenga-hq/ikenga",
-    "version": "0.36.0",
+    "version": "0.45.0",
     "producer": "scripts/docs/changelog-json.mjs",
     "path": "CHANGELOG.md",
     "package": "ikenga-desktop"
   },
   "versions": [
+    {
+      "version": "0.45.0",
+      "tag": "v0.45.0",
+      "bump": "minor",
+      "counts": {
+        "major": 0,
+        "minor": 17,
+        "patch": 0
+      }
+    },
+    {
+      "version": "0.44.0",
+      "tag": "v0.44.0",
+      "bump": "minor",
+      "counts": {
+        "major": 0,
+        "minor": 1,
+        "patch": 0
+      }
+    },
+    {
+      "version": "0.43.0",
+      "tag": "v0.43.0",
+      "bump": "minor",
+      "counts": {
+        "major": 0,
+        "minor": 1,
+        "patch": 0
+      }
+    },
+    {
+      "version": "0.42.0",
+      "tag": "v0.42.0",
+      "bump": "minor",
+      "counts": {
+        "major": 0,
+        "minor": 1,
+        "patch": 0
+      }
+    },
+    {
+      "version": "0.41.0",
+      "tag": "v0.41.0",
+      "bump": "minor",
+      "counts": {
+        "major": 0,
+        "minor": 2,
+        "patch": 1
+      }
+    },
+    {
+      "version": "0.40.0",
+      "tag": "v0.40.0",
+      "bump": "minor",
+      "counts": {
+        "major": 0,
+        "minor": 1,
+        "patch": 2
+      }
+    },
+    {
+      "version": "0.39.0",
+      "tag": "v0.39.0",
+      "bump": "minor",
+      "counts": {
+        "major": 0,
+        "minor": 1,
+        "patch": 2
+      }
+    },
+    {
+      "version": "0.38.1",
+      "tag": "v0.38.1",
+      "bump": "patch",
+      "counts": {
+        "major": 0,
+        "minor": 0,
+        "patch": 4
+      }
+    },
+    {
+      "version": "0.38.0",
+      "tag": "v0.38.0",
+      "bump": "minor",
+      "counts": {
+        "major": 0,
+        "minor": 5,
+        "patch": 4
+      }
+    },
+    {
+      "version": "0.37.2",
+      "tag": "v0.37.2",
+      "bump": "patch",
+      "counts": {
+        "major": 0,
+        "minor": 0,
+        "patch": 1
+      }
+    },
+    {
+      "version": "0.37.1",
+      "tag": "v0.37.1",
+      "bump": "patch",
+      "counts": {
+        "major": 0,
+        "minor": 0,
+        "patch": 1
+      }
+    },
+    {
+      "version": "0.37.0",
+      "tag": "v0.37.0",
+      "bump": "minor",
+      "counts": {
+        "major": 0,
+        "minor": 9,
+        "patch": 7
+      }
+    },
     {
       "version": "0.36.0",
       "tag": "v0.36.0",

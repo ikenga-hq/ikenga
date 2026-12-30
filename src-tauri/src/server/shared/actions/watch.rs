@@ -24,6 +24,7 @@ use notify::RecommendedWatcher;
 use notify_debouncer_mini::{new_debouncer, DebounceEventResult, Debouncer};
 use serde::Serialize;
 
+use crate::server::shared::settings::scope::is_elsewhere;
 use crate::server::shared::settings::SettingsScope;
 
 use super::schema::FileKind;
@@ -136,6 +137,9 @@ impl ActionsWatcher {
         dir: &Path,
         scope: SettingsScope,
     ) -> Result<Option<Debouncer<RecommendedWatcher>>, String> {
+        if is_elsewhere(dir, 1) {
+            return Err(format!("refusing to watch linked directory {}", dir.display()));
+        }
         if !dir.exists() {
             let Some(root) = dir.parent() else {
                 return Ok(None);

@@ -19,6 +19,7 @@ import { Route as InstallRouteImport } from './routes/install'
 import { Route as OnboardingRouteRouteImport } from './routes/onboarding/route'
 import { Route as OutboxRouteRouteImport } from './routes/outbox/route'
 import { Route as PackagesRouteImport } from './routes/packages'
+import { Route as PastSessionsRouteImport } from './routes/past-sessions'
 import { Route as PkgKernelStatusRouteImport } from './routes/pkg-kernel-status'
 import { Route as ScratchpadsRouteImport } from './routes/scratchpads'
 import { Route as SettingsRouteRouteImport } from './routes/settings/route'
@@ -31,7 +32,6 @@ import { Route as DevIframeMountSmokeRouteImport } from './routes/dev/iframe-mou
 import { Route as DevIykeSmokeRouteImport } from './routes/dev/iyke-smoke'
 import { Route as DevLspSmokeRouteImport } from './routes/dev/lsp-smoke'
 import { Route as DevMcpSmokeRouteImport } from './routes/dev/mcp-smoke'
-import { Route as DevPermsSmokeRouteImport } from './routes/dev/perms-smoke'
 import { Route as DevPkgSmokeRouteImport } from './routes/dev/pkg-smoke'
 import { Route as DevSettingsSmokeRouteImport } from './routes/dev/settings-smoke'
 import { Route as DevUiroutesSmokeRouteImport } from './routes/dev/uiroutes-smoke'
@@ -58,9 +58,11 @@ import { Route as RemoteInviteRouteImport } from './routes/remote/invite'
 import { Route as RemotePairRouteImport } from './routes/remote/pair'
 import { Route as SettingsIndexRouteImport } from './routes/settings/index'
 import { Route as SettingsAboutRouteImport } from './routes/settings/about'
+import { Route as SettingsAccessRouteImport } from './routes/settings/access'
 import { Route as SettingsActionsRouteImport } from './routes/settings/actions'
 import { Route as SettingsActivityBarRouteImport } from './routes/settings/activity-bar'
 import { Route as SettingsAgentRouteImport } from './routes/settings/agent'
+import { Route as SettingsAiAccountsRouteImport } from './routes/settings/ai-accounts'
 import { Route as SettingsAppearanceRouteImport } from './routes/settings/appearance'
 import { Route as SettingsArtifactGridRouteImport } from './routes/settings/artifact-grid'
 import { Route as SettingsAuditRouteImport } from './routes/settings/audit'
@@ -84,6 +86,7 @@ import { Route as SettingsProfileRouteImport } from './routes/settings/profile'
 import { Route as SettingsProjectsRouteImport } from './routes/settings/projects'
 import { Route as SettingsSecretsRouteImport } from './routes/settings/secrets'
 import { Route as SettingsServicesRouteImport } from './routes/settings/services'
+import { Route as SettingsSpendingRouteImport } from './routes/settings/spending'
 import { Route as SettingsStorageRouteImport } from './routes/settings/storage'
 import { Route as SettingsTerminalRouteImport } from './routes/settings/terminal'
 import { Route as SettingsWorkspaceRouteImport } from './routes/settings/workspace'
@@ -141,6 +144,11 @@ const OutboxRouteRoute = OutboxRouteRouteImport.update({
 const PackagesRoute = PackagesRouteImport.update({
   id: '/packages',
   path: '/packages',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PastSessionsRoute = PastSessionsRouteImport.update({
+  id: '/past-sessions',
+  path: '/past-sessions',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PkgKernelStatusRoute = PkgKernelStatusRouteImport.update({
@@ -201,11 +209,6 @@ const DevLspSmokeRoute = DevLspSmokeRouteImport.update({
 const DevMcpSmokeRoute = DevMcpSmokeRouteImport.update({
   id: '/dev/mcp-smoke',
   path: '/dev/mcp-smoke',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const DevPermsSmokeRoute = DevPermsSmokeRouteImport.update({
-  id: '/dev/perms-smoke',
-  path: '/dev/perms-smoke',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DevPkgSmokeRoute = DevPkgSmokeRouteImport.update({
@@ -338,6 +341,11 @@ const SettingsAboutRoute = SettingsAboutRouteImport.update({
   path: '/about',
   getParentRoute: () => SettingsRouteRoute,
 } as any)
+const SettingsAccessRoute = SettingsAccessRouteImport.update({
+  id: '/access',
+  path: '/access',
+  getParentRoute: () => SettingsRouteRoute,
+} as any)
 const SettingsActionsRoute = SettingsActionsRouteImport.update({
   id: '/actions',
   path: '/actions',
@@ -351,6 +359,11 @@ const SettingsActivityBarRoute = SettingsActivityBarRouteImport.update({
 const SettingsAgentRoute = SettingsAgentRouteImport.update({
   id: '/agent',
   path: '/agent',
+  getParentRoute: () => SettingsRouteRoute,
+} as any)
+const SettingsAiAccountsRoute = SettingsAiAccountsRouteImport.update({
+  id: '/ai-accounts',
+  path: '/ai-accounts',
   getParentRoute: () => SettingsRouteRoute,
 } as any)
 const SettingsAppearanceRoute = SettingsAppearanceRouteImport.update({
@@ -468,6 +481,11 @@ const SettingsServicesRoute = SettingsServicesRouteImport.update({
   path: '/services',
   getParentRoute: () => SettingsRouteRoute,
 } as any)
+const SettingsSpendingRoute = SettingsSpendingRouteImport.update({
+  id: '/spending',
+  path: '/spending',
+  getParentRoute: () => SettingsRouteRoute,
+} as any)
 const SettingsStorageRoute = SettingsStorageRouteImport.update({
   id: '/storage',
   path: '/storage',
@@ -521,6 +539,7 @@ export interface FileRoutesByFullPath {
   '/cron': typeof CronRoute
   '/install': typeof InstallRoute
   '/packages': typeof PackagesRoute
+  '/past-sessions': typeof PastSessionsRoute
   '/pkg-kernel-status': typeof PkgKernelStatusRoute
   '/scratchpads': typeof ScratchpadsRoute
   '/todos': typeof TodosRoute
@@ -532,7 +551,6 @@ export interface FileRoutesByFullPath {
   '/dev/iyke-smoke': typeof DevIykeSmokeRoute
   '/dev/lsp-smoke': typeof DevLspSmokeRoute
   '/dev/mcp-smoke': typeof DevMcpSmokeRoute
-  '/dev/perms-smoke': typeof DevPermsSmokeRoute
   '/dev/pkg-smoke': typeof DevPkgSmokeRoute
   '/dev/settings-smoke': typeof DevSettingsSmokeRoute
   '/dev/uiroutes-smoke': typeof DevUiroutesSmokeRoute
@@ -553,9 +571,11 @@ export interface FileRoutesByFullPath {
   '/remote/invite': typeof RemoteInviteRoute
   '/remote/pair': typeof RemotePairRoute
   '/settings/about': typeof SettingsAboutRoute
+  '/settings/access': typeof SettingsAccessRoute
   '/settings/actions': typeof SettingsActionsRouteWithChildren
   '/settings/activity-bar': typeof SettingsActivityBarRoute
   '/settings/agent': typeof SettingsAgentRoute
+  '/settings/ai-accounts': typeof SettingsAiAccountsRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
   '/settings/artifact-grid': typeof SettingsArtifactGridRoute
   '/settings/audit': typeof SettingsAuditRoute
@@ -579,6 +599,7 @@ export interface FileRoutesByFullPath {
   '/settings/projects': typeof SettingsProjectsRoute
   '/settings/secrets': typeof SettingsSecretsRoute
   '/settings/services': typeof SettingsServicesRoute
+  '/settings/spending': typeof SettingsSpendingRoute
   '/settings/storage': typeof SettingsStorageRoute
   '/settings/terminal': typeof SettingsTerminalRoute
   '/settings/workspace': typeof SettingsWorkspaceRoute
@@ -604,6 +625,7 @@ export interface FileRoutesByTo {
   '/cron': typeof CronRoute
   '/install': typeof InstallRoute
   '/packages': typeof PackagesRoute
+  '/past-sessions': typeof PastSessionsRoute
   '/pkg-kernel-status': typeof PkgKernelStatusRoute
   '/scratchpads': typeof ScratchpadsRoute
   '/todos': typeof TodosRoute
@@ -614,7 +636,6 @@ export interface FileRoutesByTo {
   '/dev/iyke-smoke': typeof DevIykeSmokeRoute
   '/dev/lsp-smoke': typeof DevLspSmokeRoute
   '/dev/mcp-smoke': typeof DevMcpSmokeRoute
-  '/dev/perms-smoke': typeof DevPermsSmokeRoute
   '/dev/pkg-smoke': typeof DevPkgSmokeRoute
   '/dev/settings-smoke': typeof DevSettingsSmokeRoute
   '/dev/uiroutes-smoke': typeof DevUiroutesSmokeRoute
@@ -635,9 +656,11 @@ export interface FileRoutesByTo {
   '/remote/invite': typeof RemoteInviteRoute
   '/remote/pair': typeof RemotePairRoute
   '/settings/about': typeof SettingsAboutRoute
+  '/settings/access': typeof SettingsAccessRoute
   '/settings/actions': typeof SettingsActionsRouteWithChildren
   '/settings/activity-bar': typeof SettingsActivityBarRoute
   '/settings/agent': typeof SettingsAgentRoute
+  '/settings/ai-accounts': typeof SettingsAiAccountsRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
   '/settings/artifact-grid': typeof SettingsArtifactGridRoute
   '/settings/audit': typeof SettingsAuditRoute
@@ -661,6 +684,7 @@ export interface FileRoutesByTo {
   '/settings/projects': typeof SettingsProjectsRoute
   '/settings/secrets': typeof SettingsSecretsRoute
   '/settings/services': typeof SettingsServicesRoute
+  '/settings/spending': typeof SettingsSpendingRoute
   '/settings/storage': typeof SettingsStorageRoute
   '/settings/terminal': typeof SettingsTerminalRoute
   '/settings/workspace': typeof SettingsWorkspaceRoute
@@ -689,6 +713,7 @@ export interface FileRoutesById {
   '/cron': typeof CronRoute
   '/install': typeof InstallRoute
   '/packages': typeof PackagesRoute
+  '/past-sessions': typeof PastSessionsRoute
   '/pkg-kernel-status': typeof PkgKernelStatusRoute
   '/scratchpads': typeof ScratchpadsRoute
   '/todos': typeof TodosRoute
@@ -700,7 +725,6 @@ export interface FileRoutesById {
   '/dev/iyke-smoke': typeof DevIykeSmokeRoute
   '/dev/lsp-smoke': typeof DevLspSmokeRoute
   '/dev/mcp-smoke': typeof DevMcpSmokeRoute
-  '/dev/perms-smoke': typeof DevPermsSmokeRoute
   '/dev/pkg-smoke': typeof DevPkgSmokeRoute
   '/dev/settings-smoke': typeof DevSettingsSmokeRoute
   '/dev/uiroutes-smoke': typeof DevUiroutesSmokeRoute
@@ -721,9 +745,11 @@ export interface FileRoutesById {
   '/remote/invite': typeof RemoteInviteRoute
   '/remote/pair': typeof RemotePairRoute
   '/settings/about': typeof SettingsAboutRoute
+  '/settings/access': typeof SettingsAccessRoute
   '/settings/actions': typeof SettingsActionsRouteWithChildren
   '/settings/activity-bar': typeof SettingsActivityBarRoute
   '/settings/agent': typeof SettingsAgentRoute
+  '/settings/ai-accounts': typeof SettingsAiAccountsRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
   '/settings/artifact-grid': typeof SettingsArtifactGridRoute
   '/settings/audit': typeof SettingsAuditRoute
@@ -747,6 +773,7 @@ export interface FileRoutesById {
   '/settings/projects': typeof SettingsProjectsRoute
   '/settings/secrets': typeof SettingsSecretsRoute
   '/settings/services': typeof SettingsServicesRoute
+  '/settings/spending': typeof SettingsSpendingRoute
   '/settings/storage': typeof SettingsStorageRoute
   '/settings/terminal': typeof SettingsTerminalRoute
   '/settings/workspace': typeof SettingsWorkspaceRoute
@@ -776,6 +803,7 @@ export interface FileRouteTypes {
     | '/cron'
     | '/install'
     | '/packages'
+    | '/past-sessions'
     | '/pkg-kernel-status'
     | '/scratchpads'
     | '/todos'
@@ -787,7 +815,6 @@ export interface FileRouteTypes {
     | '/dev/iyke-smoke'
     | '/dev/lsp-smoke'
     | '/dev/mcp-smoke'
-    | '/dev/perms-smoke'
     | '/dev/pkg-smoke'
     | '/dev/settings-smoke'
     | '/dev/uiroutes-smoke'
@@ -808,9 +835,11 @@ export interface FileRouteTypes {
     | '/remote/invite'
     | '/remote/pair'
     | '/settings/about'
+    | '/settings/access'
     | '/settings/actions'
     | '/settings/activity-bar'
     | '/settings/agent'
+    | '/settings/ai-accounts'
     | '/settings/appearance'
     | '/settings/artifact-grid'
     | '/settings/audit'
@@ -834,6 +863,7 @@ export interface FileRouteTypes {
     | '/settings/projects'
     | '/settings/secrets'
     | '/settings/services'
+    | '/settings/spending'
     | '/settings/storage'
     | '/settings/terminal'
     | '/settings/workspace'
@@ -859,6 +889,7 @@ export interface FileRouteTypes {
     | '/cron'
     | '/install'
     | '/packages'
+    | '/past-sessions'
     | '/pkg-kernel-status'
     | '/scratchpads'
     | '/todos'
@@ -869,7 +900,6 @@ export interface FileRouteTypes {
     | '/dev/iyke-smoke'
     | '/dev/lsp-smoke'
     | '/dev/mcp-smoke'
-    | '/dev/perms-smoke'
     | '/dev/pkg-smoke'
     | '/dev/settings-smoke'
     | '/dev/uiroutes-smoke'
@@ -890,9 +920,11 @@ export interface FileRouteTypes {
     | '/remote/invite'
     | '/remote/pair'
     | '/settings/about'
+    | '/settings/access'
     | '/settings/actions'
     | '/settings/activity-bar'
     | '/settings/agent'
+    | '/settings/ai-accounts'
     | '/settings/appearance'
     | '/settings/artifact-grid'
     | '/settings/audit'
@@ -916,6 +948,7 @@ export interface FileRouteTypes {
     | '/settings/projects'
     | '/settings/secrets'
     | '/settings/services'
+    | '/settings/spending'
     | '/settings/storage'
     | '/settings/terminal'
     | '/settings/workspace'
@@ -943,6 +976,7 @@ export interface FileRouteTypes {
     | '/cron'
     | '/install'
     | '/packages'
+    | '/past-sessions'
     | '/pkg-kernel-status'
     | '/scratchpads'
     | '/todos'
@@ -954,7 +988,6 @@ export interface FileRouteTypes {
     | '/dev/iyke-smoke'
     | '/dev/lsp-smoke'
     | '/dev/mcp-smoke'
-    | '/dev/perms-smoke'
     | '/dev/pkg-smoke'
     | '/dev/settings-smoke'
     | '/dev/uiroutes-smoke'
@@ -975,9 +1008,11 @@ export interface FileRouteTypes {
     | '/remote/invite'
     | '/remote/pair'
     | '/settings/about'
+    | '/settings/access'
     | '/settings/actions'
     | '/settings/activity-bar'
     | '/settings/agent'
+    | '/settings/ai-accounts'
     | '/settings/appearance'
     | '/settings/artifact-grid'
     | '/settings/audit'
@@ -1001,6 +1036,7 @@ export interface FileRouteTypes {
     | '/settings/projects'
     | '/settings/secrets'
     | '/settings/services'
+    | '/settings/spending'
     | '/settings/storage'
     | '/settings/terminal'
     | '/settings/workspace'
@@ -1029,6 +1065,7 @@ export interface RootRouteChildren {
   CronRoute: typeof CronRoute
   InstallRoute: typeof InstallRoute
   PackagesRoute: typeof PackagesRoute
+  PastSessionsRoute: typeof PastSessionsRoute
   PkgKernelStatusRoute: typeof PkgKernelStatusRoute
   ScratchpadsRoute: typeof ScratchpadsRoute
   TodosRoute: typeof TodosRoute
@@ -1040,7 +1077,6 @@ export interface RootRouteChildren {
   DevIykeSmokeRoute: typeof DevIykeSmokeRoute
   DevLspSmokeRoute: typeof DevLspSmokeRoute
   DevMcpSmokeRoute: typeof DevMcpSmokeRoute
-  DevPermsSmokeRoute: typeof DevPermsSmokeRoute
   DevPkgSmokeRoute: typeof DevPkgSmokeRoute
   DevSettingsSmokeRoute: typeof DevSettingsSmokeRoute
   DevUiroutesSmokeRoute: typeof DevUiroutesSmokeRoute
@@ -1134,6 +1170,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PackagesRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/past-sessions': {
+      id: '/past-sessions'
+      path: '/past-sessions'
+      fullPath: '/past-sessions'
+      preLoaderRoute: typeof PastSessionsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/pkg-kernel-status': {
       id: '/pkg-kernel-status'
       path: '/pkg-kernel-status'
@@ -1216,13 +1259,6 @@ declare module '@tanstack/react-router' {
       path: '/dev/mcp-smoke'
       fullPath: '/dev/mcp-smoke'
       preLoaderRoute: typeof DevMcpSmokeRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/dev/perms-smoke': {
-      id: '/dev/perms-smoke'
-      path: '/dev/perms-smoke'
-      fullPath: '/dev/perms-smoke'
-      preLoaderRoute: typeof DevPermsSmokeRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/dev/pkg-smoke': {
@@ -1407,6 +1443,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsAboutRouteImport
       parentRoute: typeof SettingsRouteRoute
     }
+    '/settings/access': {
+      id: '/settings/access'
+      path: '/access'
+      fullPath: '/settings/access'
+      preLoaderRoute: typeof SettingsAccessRouteImport
+      parentRoute: typeof SettingsRouteRoute
+    }
     '/settings/actions': {
       id: '/settings/actions'
       path: '/actions'
@@ -1426,6 +1469,13 @@ declare module '@tanstack/react-router' {
       path: '/agent'
       fullPath: '/settings/agent'
       preLoaderRoute: typeof SettingsAgentRouteImport
+      parentRoute: typeof SettingsRouteRoute
+    }
+    '/settings/ai-accounts': {
+      id: '/settings/ai-accounts'
+      path: '/ai-accounts'
+      fullPath: '/settings/ai-accounts'
+      preLoaderRoute: typeof SettingsAiAccountsRouteImport
       parentRoute: typeof SettingsRouteRoute
     }
     '/settings/appearance': {
@@ -1589,6 +1639,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsServicesRouteImport
       parentRoute: typeof SettingsRouteRoute
     }
+    '/settings/spending': {
+      id: '/settings/spending'
+      path: '/spending'
+      fullPath: '/settings/spending'
+      preLoaderRoute: typeof SettingsSpendingRouteImport
+      parentRoute: typeof SettingsRouteRoute
+    }
     '/settings/storage': {
       id: '/settings/storage'
       path: '/storage'
@@ -1696,9 +1753,11 @@ const SettingsActionsRouteWithChildren = SettingsActionsRoute._addFileChildren(
 
 interface SettingsRouteRouteChildren {
   SettingsAboutRoute: typeof SettingsAboutRoute
+  SettingsAccessRoute: typeof SettingsAccessRoute
   SettingsActionsRoute: typeof SettingsActionsRouteWithChildren
   SettingsActivityBarRoute: typeof SettingsActivityBarRoute
   SettingsAgentRoute: typeof SettingsAgentRoute
+  SettingsAiAccountsRoute: typeof SettingsAiAccountsRoute
   SettingsAppearanceRoute: typeof SettingsAppearanceRoute
   SettingsArtifactGridRoute: typeof SettingsArtifactGridRoute
   SettingsAuditRoute: typeof SettingsAuditRoute
@@ -1722,6 +1781,7 @@ interface SettingsRouteRouteChildren {
   SettingsProjectsRoute: typeof SettingsProjectsRoute
   SettingsSecretsRoute: typeof SettingsSecretsRoute
   SettingsServicesRoute: typeof SettingsServicesRoute
+  SettingsSpendingRoute: typeof SettingsSpendingRoute
   SettingsStorageRoute: typeof SettingsStorageRoute
   SettingsTerminalRoute: typeof SettingsTerminalRoute
   SettingsWorkspaceRoute: typeof SettingsWorkspaceRoute
@@ -1730,9 +1790,11 @@ interface SettingsRouteRouteChildren {
 
 const SettingsRouteRouteChildren: SettingsRouteRouteChildren = {
   SettingsAboutRoute: SettingsAboutRoute,
+  SettingsAccessRoute: SettingsAccessRoute,
   SettingsActionsRoute: SettingsActionsRouteWithChildren,
   SettingsActivityBarRoute: SettingsActivityBarRoute,
   SettingsAgentRoute: SettingsAgentRoute,
+  SettingsAiAccountsRoute: SettingsAiAccountsRoute,
   SettingsAppearanceRoute: SettingsAppearanceRoute,
   SettingsArtifactGridRoute: SettingsArtifactGridRoute,
   SettingsAuditRoute: SettingsAuditRoute,
@@ -1756,6 +1818,7 @@ const SettingsRouteRouteChildren: SettingsRouteRouteChildren = {
   SettingsProjectsRoute: SettingsProjectsRoute,
   SettingsSecretsRoute: SettingsSecretsRoute,
   SettingsServicesRoute: SettingsServicesRoute,
+  SettingsSpendingRoute: SettingsSpendingRoute,
   SettingsStorageRoute: SettingsStorageRoute,
   SettingsTerminalRoute: SettingsTerminalRoute,
   SettingsWorkspaceRoute: SettingsWorkspaceRoute,
@@ -1792,6 +1855,7 @@ const rootRouteChildren: RootRouteChildren = {
   CronRoute: CronRoute,
   InstallRoute: InstallRoute,
   PackagesRoute: PackagesRoute,
+  PastSessionsRoute: PastSessionsRoute,
   PkgKernelStatusRoute: PkgKernelStatusRoute,
   ScratchpadsRoute: ScratchpadsRoute,
   TodosRoute: TodosRoute,
@@ -1803,7 +1867,6 @@ const rootRouteChildren: RootRouteChildren = {
   DevIykeSmokeRoute: DevIykeSmokeRoute,
   DevLspSmokeRoute: DevLspSmokeRoute,
   DevMcpSmokeRoute: DevMcpSmokeRoute,
-  DevPermsSmokeRoute: DevPermsSmokeRoute,
   DevPkgSmokeRoute: DevPkgSmokeRoute,
   DevSettingsSmokeRoute: DevSettingsSmokeRoute,
   DevUiroutesSmokeRoute: DevUiroutesSmokeRoute,

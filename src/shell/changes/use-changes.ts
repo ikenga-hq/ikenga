@@ -6,6 +6,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { create } from 'zustand';
 import { accessStatus, disabledReason } from '@/lib/access/client';
 import { queryKeys } from '@/lib/query-keys';
+import { pauseFor, timed } from '@/lib/shell/git-pace';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { currentShare } from '@/lib/transport';
 import {
@@ -37,10 +38,13 @@ export function useChangesRoot(): string | null {
 export function useChanges(root: string | null, on = true) {
 	return useQuery({
 		queryKey: queryKeys.changes.view(root ?? ''),
-		queryFn: () => changesView(root as string),
+		queryFn: () => timed(`changes:${root}`, () => changesView(root as string)),
 		enabled: on && root !== null,
 		refetchInterval: (q) =>
-			q.state.data?.files.some((f) => f.lock === 'changing') ? SOON_MS : POLL_MS,
+			pauseFor(
+				`changes:${root}`,
+				q.state.data?.files.some((f) => f.lock === 'changing') ? SOON_MS : POLL_MS
+			),
 		staleTime: 1000,
 		retry: false,
 	});

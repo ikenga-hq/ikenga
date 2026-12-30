@@ -8,9 +8,15 @@
 
 import type { Cap, Tier } from '@/lib/access/caps.gen';
 import { CAP_WORDS, ROLE_NAMES, TIER_WORDS } from '@/lib/access/words';
+import { AI_SERVICES, type AiService } from '@/lib/ai-accounts';
+import { grantWords } from '@/lib/services';
+import { amount } from '@/lib/spending';
+import type { AiProvider, ServiceGrant } from '@/lib/tauri-cmd';
+import { formatBytes } from '@/shell/backup/words';
 
 import type { AuditRow } from './audit-model';
-import { clock } from './when';
+import { removedWords } from './removed-words';
+import { clock, day } from './when';
 
 /** What happened, and the name, path or request it was about. */
 export interface Said {
@@ -205,10 +211,202 @@ function sent(r: AuditRow): Said {
 	return { what, about: named ? r.target?.split(' · ')[1] : undefined };
 }
 
+const keyName = (r: AuditRow) => r.target ?? 'a key';
+const savedKeys = (r: AuditRow) => {
+	const n = num(r, 'count');
+	return n === null ? 'saved keys' : `${n} saved ${n === 1 ? 'key' : 'keys'}`;
+};
+
+/** How a key was given out. The package is under it, by its id: this page
+ *  doesn't know the names of packages. */
+function keyUsed(r: AuditRow): Said {
+	const key = keyName(r);
+	const about = text(r, 'package') ?? undefined;
+	const site = text(r, 'site');
+	switch (text(r, 'how')) {
+		case 'call':
+			return { what: `Added ${key} to a request${site ? ` to ${site}` : ''}`, about };
+		case 'page':
+			return { what: `Gave ${key} to a package’s page`, about };
+		case 'start':
+			if (text(r, 'scope') === 'account') {
+				return { what: `Gave ${key} to ${r.subjectName ?? 'someone'}’s Ikenga when it started` };
+			}
+			return { what: `Gave ${key} to a package when it started`, about };
+		case 'conversation':
+			return { what: `Used ${key} for a conversation`, about };
+		case 'program':
+			return { what: `Gave ${key} to a program that asked for it` };
+		case 'app':
+			return { what: `Used ${key} in Ikenga’s own window` };
+		case 'backup':
+			return { what: `Put ${savedKeys(r)} in a backup` };
+		default:
+			return { what: `Used ${key}`, about };
+	}
+}
+
+function keyChanged(r: AuditRow, verb: 'Saved' | 'Removed'): Said {
+	if (text(r, 'how') === 'restore') return { what: `Brought back ${savedKeys(r)} from a backup` };
+	const by = text(r, 'how') === 'program' ? ', as a program asked' : '';
+	return {
+		what: `${verb} ${keyName(r)}${by}`,
+		about: text(r, 'scope') === 'package' ? (text(r, 'scope_id') ?? undefined) : undefined,
+	};
+}
+
+/** Noticed when Ikenga started, so it says how it is now. */
+function keyListChanged(r: AuditRow): Said {
+	const whom = text(r, 'scope') === 'everyone' ? 'everyone' : (r.subjectName ?? 'someone');
+	const is = text(r, 'how') === 'removed' ? 'is no longer' : 'is now';
+	return { what: `${r.target ?? 'A key'} ${is} set for ${whom}` };
+}
+
 const at = (r: AuditRow, key: string) => {
 	const n = num(r, key);
 	return n === null ? '' : ` at entry ${n}`;
 };
+
+/** Whose limit: an agent is the entry's `target`, a person its subject. */
+const spender = (r: AuditRow) =>
+	text(r, 'scope') === 'agent' ? (r.target ?? 'an agent') : person(r);
+
+function limitChanged(r: AuditRow): string {
+	const whose =
+		r.detail?.everyone === true
+			? text(r, 'scope') === 'agent'
+				? 'each agent'
+				: 'each person'
+			: spender(r);
+	const usd = num(r, 'to');
+	if (usd !== null) return `Set the spending limit for ${whose} to ${amount(usd)} a month`;
+	switch (text(r, 'to')) {
+		case 'none':
+			return `Took away the spending limit for ${whose}`;
+		case 'default':
+			return `Put ${whose} back on the default spending limit`;
+		default:
+			return `Changed the spending limit for ${whose}`;
+	}
+}
+
+function keysRemoved(r: AuditRow): string {
+	const signIns = r.detail?.signIns;
+	const what = removedWords({
+		savedKeys: num(r, 'savedKeys') ?? 0,
+		givenKeys: num(r, 'givenKeys') ?? 0,
+		signIns: Array.isArray(signIns) ? signIns.filter((s) => typeof s === 'string') : [],
+	});
+	return `Removed ${what ?? 'the keys and AI sign-ins'} of ${account(r)} from this server`;
+}
+
+const githubKey = (r: AuditRow): string | undefined => {
+	const last4 = text(r, 'last4');
+	return [text(r, 'account'), last4 && `ends in ${last4}`].filter(Boolean).join(', ') || undefined;
+};
+
+/** What somebody may do on GitHub, before or after a change. */
+function grant(r: AuditRow, key: 'before' | 'after', lead = ''): string | undefined {
+	const g = r.detail?.[key] as Partial<ServiceGrant> | null | undefined;
+	if (!g || (g.level !== 'look' && g.level !== 'ask' && g.level !== 'use')) return undefined;
+	const words = grantWords({
+		level: g.level,
+		repos: Array.isArray(g.repos) ? g.repos : null,
+		ends_at: typeof g.ends_at === 'number' ? g.ends_at : null,
+		ask_before_deleting: g.ask_before_deleting === true,
+	});
+	return `${lead}${words}${g.ask_before_deleting === true ? ', asks before deleting' : ''}`;
+}
+
+function accessChanged(r: AuditRow): Said {
+	const was = grant(r, 'before', 'Was: ');
+	const is = grant(r, 'after', 'Now: ');
+	return {
+		what: `Changed what ${r.target ?? 'someone'} can do on GitHub`,
+		about: [is, was].filter(Boolean).join('. ') || undefined,
+	};
+}
+
+function serviceAnswered(r: AuditRow): Said {
+	const who = r.target ?? 'someone';
+	const about = text(r, 'repo') ?? undefined;
+	if (text(r, 'kind') === 'access') {
+		return text(r, 'answer') === 'give'
+			? { what: `Gave ${who} the access they asked for on GitHub`, about }
+			: { what: `Didn’t give ${who} the access they asked for on GitHub`, about };
+	}
+	const action = text(r, 'action') ?? 'change something on GitHub';
+	switch (text(r, 'answer')) {
+		case 'once':
+			return { what: `Let ${who} ${action}, once`, about };
+		case 'always':
+			return { what: `Let ${who} ${action}, from then on without asking`, about };
+		default:
+			return { what: `Didn’t let ${who} ${action}`, about };
+	}
+}
+
+function filesDeleted(r: AuditRow): Said {
+	const [n, bytes] = [num(r, 'files'), num(r, 'bytes')];
+	return {
+		what: `Had ${account(r)}’s files deleted for good`,
+		about:
+			n === null || bytes === null
+				? undefined
+				: `${n} ${n === 1 ? 'file' : 'files'}, ${formatBytes(bytes)}`,
+	};
+}
+
+function agentsOff(r: AuditRow): string {
+	const n = num(r, 'agents');
+	const which =
+		n === null ? 'the scheduled agents' : n === 1 ? 'a scheduled agent' : `${n} scheduled agents`;
+	return `Switched off ${which} of ${account(r)}`;
+}
+
+function leavingAnswered(r: AuditRow): string {
+	const item = text(r, 'item');
+	const services: Record<string, string> = {
+		github: 'GitHub',
+		claude: 'Claude',
+		openai: 'OpenAI',
+		openrouter: 'OpenRouter',
+	};
+	const what = (item === 'service' ? services[r.target ?? ''] : r.target) ?? 'something';
+	const after = `after ${r.subjectName ?? 'somebody'} left`;
+	const key = item === 'everyone' || item === 'account';
+	switch (text(r, 'answer')) {
+		case 'done':
+			return key
+				? `Said that the key ${what} was ${item === 'everyone' ? 'replaced' : 'ended'} ${after}`
+				: `Said that ${r.subjectName ?? 'somebody'} was removed from ${what}`;
+		case 'not_needed':
+			return key
+				? `Chose to keep the key ${what} ${after}`
+				: `Said that ${r.subjectName ?? 'somebody'} had no access to ${what}`;
+		default:
+			return `Opened ${key ? `the key ${what}` : what} again on the list for ${r.subjectName ?? 'somebody'}`;
+	}
+}
+
+function spendingAnswered(r: AuditRow): string {
+	const usd = num(r, 'extra_usd');
+	if (text(r, 'answer') === 'stays') return `Kept ${spender(r)} stopped at the spending limit`;
+	return `Let ${spender(r)} spend ${usd === null ? '' : `${amount(usd)} `}more for the month`;
+}
+
+/** Whose key it was. Those written down before there were others say nothing. */
+function aiService(r: AuditRow): AiService {
+	const id = text(r, 'provider') ?? 'anthropic';
+	return AI_SERVICES[Object.hasOwn(AI_SERVICES, id) ? (id as AiProvider) : 'anthropic'];
+}
+
+/** "Claude, Kola Studio, which ends in 4Q7A". Its last four, never the key. */
+function aiKey(r: AuditRow): string {
+	const last4 = text(r, 'last4');
+	const name = text(r, 'name') ?? r.target ?? aiService(r).aKey;
+	return last4 ? `${name}, which ends in ${last4}` : name;
+}
 
 const WORDS: Readonly<Record<string, Say>> = {
 	'pair.started': () => 'Started pairing a device',
@@ -239,6 +437,17 @@ const WORDS: Readonly<Record<string, Say>> = {
 	'member.removed': (r) => `Removed ${person(r)} from the project`,
 	'member.restored': (r) => `Gave ${person(r)} access again${asA(role(r, 'role'))}`,
 	'member.expired': (r) => `${starts(r)}’s access ran out`,
+	'person.access_ended': (r) => `Ended ${account(r)}’s access to this server`,
+	'person.keys_removed': keysRemoved,
+	'person.agents_off': agentsOff,
+	'person.leaving_answered': leavingAnswered,
+	'person.files_kept': (r) => {
+		const until = num(r, 'until');
+		return `Chose to keep ${account(r)}’s files ${until === null ? 'until somebody decides' : `until ${day(until, r.atMs)}`}`;
+	},
+	'person.files_deleted': filesDeleted,
+	'person.access_restored': (r) =>
+		`Brought ${account(r)} back to this server${r.detail?.new_password === true ? ', with a new password' : ''}`,
 	'invite.issued': inviteMade,
 	'invite.revoked': inviteEnded,
 	'invite.accepted': (r) =>
@@ -248,8 +457,11 @@ const WORDS: Readonly<Record<string, Say>> = {
 		r.detail?.required === true
 			? 'Sensitive requests now come only to the owner'
 			: 'Sensitive requests, except those about secrets, no longer come only to the owner',
-	'ownership.offered': (r) => `Offered the project to ${person(r)}`,
-	'ownership.accepted': () => 'Took over the project',
+	'ownership.offered': (r) =>
+		`Offered ${r.target ?? 'the project'} to ${r.subjectName ?? 'someone'}`,
+	'ownership.accepted': (r) =>
+		`Took over ${r.target ?? 'the project'}${text(r, 'from') ? ` from ${text(r, 'from')}` : ''}`,
+	'ownership.declined': (r) => `Didn’t take over ${r.target ?? 'the project'}`,
 	'link.created': (r) =>
 		`Made a link to ${file(r)}${r.detail?.passcode === true ? ', with a passcode' : ''}`,
 	'link.revoked': (r) =>
@@ -259,6 +471,61 @@ const WORDS: Readonly<Record<string, Say>> = {
 	'permission.refused': unanswered,
 
 	'dispatch.sent': sent,
+
+	'spending.limit_changed': limitChanged,
+	'spending.answered': spendingAnswered,
+
+	'ai_key.shared': (r) => ({ what: `Shared ${aiService(r).aKey}`, about: aiKey(r) }),
+	'ai_key.replaced': (r) => ({
+		what: `Replaced the shared ${aiService(r).key} key`,
+		about: aiKey(r),
+	}),
+	'ai_key.changed': (r) => ({
+		what: `Changed the shared ${aiService(r).key} key`,
+		about: aiKey(r),
+	}),
+	'ai_key.stopped': (r) => ({ what: `Stopped sharing ${aiService(r).aKey}`, about: aiKey(r) }),
+	'agent.stopped': (r) => `Stopped all of ${r.target ?? 'an agent'}’s access`,
+	'agent.allowed': (r) => `Allowed ${r.target ?? 'an agent'} again`,
+	'service.connected': (r) => ({ what: 'Connected GitHub', about: githubKey(r) }),
+	'service.replaced': (r) => ({ what: 'Replaced the GitHub key', about: githubKey(r) }),
+	'service.disconnected': (r) => ({ what: 'Disconnected GitHub', about: githubKey(r) }),
+	'service.access_given': (r) => ({
+		what: `Gave ${r.target ?? 'someone'} access to GitHub`,
+		about: grant(r, 'after'),
+	}),
+	'service.access_changed': accessChanged,
+	'service.access_ended': (r) => {
+		const always = text(r, 'always');
+		return always
+			? {
+					what: `${r.target ?? 'Someone'} has to ask again on GitHub`,
+					about: [`To ${always}`, text(r, 'repo')].filter(Boolean).join(', in '),
+				}
+			: {
+					what: `Ended ${r.target ?? 'someone'}’s access to GitHub`,
+					about: grant(r, 'before', 'Was: '),
+				};
+	},
+	'service.used': (r) => {
+		const [who, action] = [text(r, 'agent') ?? 'A run', text(r, 'action')];
+		return {
+			what: action ? `${who} used GitHub to ${action}` : `${who} read from GitHub`,
+			about: r.target ?? undefined,
+		};
+	},
+	'service.refused': (r) => ({
+		what: `Didn’t let ${text(r, 'agent') ?? 'a run'} ${text(r, 'action') ?? 'read from GitHub'}`,
+		about: r.target ?? undefined,
+	}),
+	'service.asked': (r) => ({
+		what:
+			text(r, 'kind') === 'access'
+				? 'Asked for access to GitHub'
+				: `Asked before a change on GitHub: ${text(r, 'action') ?? 'something'}`,
+		about: r.target ?? undefined,
+	}),
+	'service.answered': serviceAnswered,
 
 	'auth.login_ok': () => 'Signed in',
 	'auth.login_fail': wrongSignIn,
@@ -287,6 +554,10 @@ const WORDS: Readonly<Record<string, Say>> = {
 	'app.unlocked': () => 'Unlocked Ikenga',
 	'vault.locked': () => 'Locked the secrets',
 	'vault.unlocked': () => 'Unlocked the secrets',
+	'key.used': keyUsed,
+	'key.saved': (r) => keyChanged(r, 'Saved'),
+	'key.removed': (r) => keyChanged(r, 'Removed'),
+	'key.list_changed': keyListChanged,
 	'store.created': () => 'This log started',
 	'audit.verified': (r) =>
 		r.detail?.ok === false

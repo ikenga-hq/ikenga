@@ -32,6 +32,8 @@ struct Child {
     project: PathBuf,
     outside: PathBuf,
     pkgs: PathBuf,
+    home: PathBuf,
+    data: PathBuf,
 }
 
 fn write(path: &Path, text: &str) {
@@ -76,7 +78,14 @@ async fn child_with_pkg(pkg_id: Option<&str>) -> Child {
     if let Some(id) = pkg_id {
         write(
             &pkgs.join(id).join("manifest.json"),
-            &format!(r#"{{"id":"{id}","name":"N {id}","version":"0.1.0","ikenga_api":"1"}}"#),
+            &json!({
+                "id": id, "name": format!("N {id}"), "version": "0.1.0", "ikenga_api": "1",
+                "settings": { "schema": [
+                    { "key": "columns", "type": "number", "label": "Columns", "default": 3 },
+                    { "key": "api_key", "type": "secret", "label": "Key" },
+                ] },
+            })
+            .to_string(),
         );
     }
     std::fs::create_dir_all(&data).unwrap();
@@ -112,7 +121,7 @@ async fn child_with_pkg(pkg_id: Option<&str>) -> Child {
         port: 0,
         static_dir: PathBuf::from("no-spa-here"),
         pkgs_dir: pkg_id.map(|_| pkgs.clone()),
-        data_dir: Some(data),
+        data_dir: Some(data.clone()),
         auth_token: Some(TOKEN.into()),
         allowed_origins: vec![],
         idle_timeout_secs: None,
@@ -124,7 +133,7 @@ async fn child_with_pkg(pkg_id: Option<&str>) -> Child {
         Arc::new(EngineRegistry::new()),
         Some(db),
         None,
-        Some(home),
+        Some(home.clone()),
         PathGuard::roots(Arc::new(roots)),
         None,
         DaemonAccess::principal_child(Default::default()),
@@ -137,6 +146,8 @@ async fn child_with_pkg(pkg_id: Option<&str>) -> Child {
         project,
         outside,
         pkgs,
+        home,
+        data,
     }
 }
 
@@ -255,6 +266,74 @@ async fn the_share_prehook_end_to_end() {
         operator["data"].as_array().map(Vec::len),
         "only cost fields go, never the events"
     );
+}
+
+/// What a session did isn't for those a project is shared with, whatever they may do in it.
+#[tokio::test]
+async fn nobody_in_a_share_sees_what_a_session_did() {
+    let c = child().await;
+    let calls = [
+        ("session_replay_page", json!({ "sessionId": SESSION, "from": 0 })),
+        (
+            "session_replay_after",
+            json!({ "sessionId": SESSION, "off": 0, "part": 0, "result": 0 }),
+        ),
+        (
+            "session_replay_step",
+            json!({ "sessionId": SESSION, "off": 0, "part": 0 }),
+        ),
+        ("session_replay_cost", json!({ "sessionId": SESSION })),
+        ("past_sessions_page", json!({})),
+        ("past_sessions_wsl", json!({})),
+        ("past_session_touched", json!({ "sessionId": SESSION })),
+        ("term_hooks_places", json!({})),
+        (
+            "session_replay_search",
+            json!({ "sessionId": SESSION, "text": "a", "from": 0 }),
+        ),
+    ];
+    for (name, args) in calls {
+        for role in ["operator", "reviewer"] {
+            let r = call(&c, Some(role), name, args.clone()).await;
+            assert_eq!(r["ok"], false, "{role} {name}: {r}");
+            assert!(r.get("data").map_or(true, Value::is_null), "{r}");
+        }
+        let owner = call(&c, None, name, args).await;
+        assert_eq!(owner["ok"], true, "{name}: {owner}");
+    }
+}
+
+/// Nor which one runs in a terminal (`hooks://place`): a member's page gets no live events at all.
+#[tokio::test]
+async fn a_members_page_isnt_told_which_session_runs() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let c = child().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = c.router.clone();
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let open = |role: Option<&str>| {
+        let mut req = format!("ws://{addr}/ws/events").into_client_request().unwrap();
+        let mut set = |k: &'static str, v: String| req.headers_mut().insert(k, v.parse().unwrap());
+        set("authorization", format!("Bearer {TOKEN}"));
+        set("x-ikenga-principal", PrincipalId::new_v7().to_string());
+        set("x-ikenga-caps", "files,sessions".into());
+        if let Some(role) = role {
+            set("x-ikenga-share-project", PROJECT.into());
+            set("x-ikenga-share-principal", PrincipalId::new_v7().to_string());
+            set("x-ikenga-share-device", "-".into());
+            set("x-ikenga-share-role", role.into());
+        }
+        tokio_tungstenite::connect_async(req)
+    };
+    for role in ["operator", "reviewer"] {
+        assert!(open(Some(role)).await.is_err(), "{role}");
+    }
+    let (mut owner, _) = open(None).await.unwrap();
+    let ready = futures_util::StreamExt::next(&mut owner).await.unwrap().unwrap();
+    let ready: Value = serde_json::from_str(ready.to_text().unwrap()).unwrap();
+    let all = ready["events"].as_array().unwrap();
+    assert!(all.contains(&json!("hooks://place")), "{ready}");
 }
 
 /// A member previews a page in the shared project. The mount is confined to
@@ -608,6 +687,8 @@ async fn share_project_info_says_why_a_folderless_project_cannot_be_shared() {
     assert_eq!(body["error"], "not_found: no such project", "{body}");
 }
 
+// Git status and changes are read in a sandbox that is made for Unix only.
+#[cfg(unix)]
 #[tokio::test]
 async fn git_status_under_share_confinement() {
     let c = child().await;
@@ -688,6 +769,8 @@ async fn git_status_under_share_confinement() {
 
 /// Changes tab: a viewer reads; an operator stages, reverts and commits, and
 /// undoes their own commit. No hook of the project runs for it.
+// Git status and changes are read in a sandbox that is made for Unix only.
+#[cfg(unix)]
 #[tokio::test]
 async fn changes_under_a_share_follow_the_role() {
     let c = child().await;
@@ -804,6 +887,8 @@ async fn no_command_of_a_share_gets_into_the_git_folder() {
     let git = |args: &[&str]| {
         let out = std::process::Command::new("git")
             .args(["-c", "user.name=o", "-c", "user.email=o@example.com"])
+            // After a commit git tidies up by itself, a moment longer, with a file in there.
+            .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
             .args(args)
             .current_dir(&c.project)
             .output()
@@ -882,6 +967,10 @@ async fn no_command_of_a_share_gets_into_the_git_folder() {
         ("action_git_branch", json!({ "root": root })),
         ("changes_view", json!({ "root": root })),
     ] {
+        // Its sandbox is made for Unix only; the others answer everywhere.
+        if cfg!(windows) && cmd == "git_status" {
+            continue;
+        }
         let r = call_with_caps(&c, Some("operator"), WRITER, cmd, args).await;
         assert_eq!(r["ok"], true, "{cmd}: {r}");
         assert!(!r["data"].is_null(), "{cmd}: {r}");
@@ -1109,6 +1198,7 @@ async fn a_one_file_member_gets_nothing_from_git() {
         ("changes_stage", json!({ "items": item, "on": true })),
         ("changes_revert", json!({ "items": item })),
         ("changes_restore", json!({ "copy": "0".repeat(32) })),
+        ("changes_leave_interrupted", json!({ "copy": "0".repeat(32) })),
         (
             "changes_restore_version",
             json!({ "path": "docs/brief.md", "from": "docs/brief.md", "expect": "-",
@@ -1156,6 +1246,344 @@ async fn a_one_file_member_gets_nothing_from_git() {
     }
     assert_eq!(std::fs::read(&file).unwrap(), b"changed by the owner");
     assert_ne!(before, b"changed by the owner");
+}
+
+/// Search in files, for the people a project is shared with: they find what they
+/// can open, and nothing in the answer tells of the rest.
+#[tokio::test]
+async fn a_member_finds_text_only_in_files_they_can_open() {
+    let c = child().await;
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let p = &c.project;
+    write(&p.join("docs/token.md"), "a token here");
+    write(&p.join(".env"), "token=1");
+    write(&p.join("sub/deep/a.ts"), "token");
+    for git in [".git/config", "sub/.GIT/config", "sub/git~1/config", ".git ./x"] {
+        write(&p.join(git), "token in git");
+    }
+    let outside = c.outside.parent().unwrap().join("other");
+    write(&outside.join("secret.txt"), "token outside");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, p.join("way-out")).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), p.join("secret.txt")).unwrap();
+        // One that leads back in is no other file either.
+        std::os::unix::fs::symlink(p.join(".env"), p.join("env.txt")).unwrap();
+    }
+    let ask = |roots: &[&Path], all: bool| {
+        let roots: Vec<_> = roots.iter().map(|r| s(r)).collect();
+        json!({ "roots": roots, "query": "token", "showHidden": all, "showIgnored": all })
+    };
+    let names = |r: &Value| -> Vec<String> {
+        assert_eq!(r["ok"], true, "{r}");
+        r["data"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| Path::new(f["path"].as_str().unwrap()).strip_prefix(p).unwrap())
+            .map(|f| f.to_string_lossy().replace('\\', "/"))
+            .collect()
+    };
+
+    for role in ["guest", "reviewer", "operator"] {
+        let r = call(&c, Some(role), "fs_search_text", ask(&[p], false)).await;
+        assert_eq!(names(&r), ["docs/token.md", "sub/deep/a.ts"], "{role}");
+        // Hidden files only when asked for, and those they can open today.
+        let r = call(&c, Some(role), "fs_search_text", ask(&[p], true)).await;
+        assert_eq!(names(&r), [".env", "docs/token.md", "sub/deep/a.ts"], "{role}");
+        let env = call(&c, Some(role), "fs_read", json!({ "path": s(&p.join(".env")) })).await;
+        assert_eq!(env["ok"], true, "{role}");
+        assert!(!r.to_string().contains("in git") && !r.to_string().contains("outside"));
+
+        let r = call(&c, Some(role), "fs_search_text", ask(&[&p.join("sub")], true)).await;
+        assert_eq!(names(&r), ["sub/deep/a.ts"], "{role}");
+
+        for no in [outside.as_path(), &p.join("way-out"), &p.join(".git"), &p.join("sub/.GIT"),
+            &p.join("sub/../.git"), p.parent().unwrap()]
+        {
+            let r = call(&c, Some(role), "fs_search_text", ask(&[no], true)).await;
+            assert_eq!(r["ok"], false, "{role} {}: {r}", no.display());
+            assert!(!r.to_string().contains("token"), "{r}");
+        }
+        // Beside one that is theirs, it is only named as not opened.
+        let r = call(&c, Some(role), "fs_search_text", ask(&[&outside, &p.join("docs")], true)).await;
+        assert_eq!(names(&r), ["docs/token.md"], "{role}");
+
+        // One file: no folder to look in, not the file's own either.
+        for root in [p.as_path(), &p.join("docs"), &p.join("docs/token.md")] {
+            let args = ask(&[root], true);
+            let r = call_one_file(&c, role, "files", "docs/token.md", "fs_search_text", args).await;
+            assert_eq!(r["ok"], false, "{role} {}: {r}", root.display());
+        }
+    }
+    // Without the right to read files there is no search in them.
+    let args = ask(&[&p.join("docs")], false);
+    let r = call_one_file(&c, "guest", "sessions", "docs/token.md", "fs_search_text", args).await;
+    assert_eq!(r["ok"], false);
+
+    // The Owner has the folder beside it, but not git's own files either.
+    let r = call(&c, None, "fs_search_text", ask(&[&outside], true)).await;
+    assert!(r.to_string().contains("token outside") || r.to_string().contains(" outside"), "{r}");
+    let r = call(&c, None, "fs_search_text", ask(&[p], true)).await;
+    assert!(!r.to_string().contains("in git"), "{r}");
+}
+
+/// "Broken" beside a link that is only listed as itself would say which of the two leads to
+/// something outside of the share.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_member_is_not_told_which_links_lead_nowhere() {
+    let c = child().await;
+    let p = &c.project;
+    let outside = c.outside.parent().unwrap();
+    write(&outside.join("there.txt"), "x");
+    std::os::unix::fs::symlink(outside.join("there.txt"), p.join("one")).unwrap();
+    std::os::unix::fs::symlink(outside.join("not-there"), p.join("two")).unwrap();
+    let args = json!({ "dir": p.to_string_lossy() });
+    let links = |r: &Value| -> Vec<Value> {
+        assert_eq!(r["ok"], true, "{r}");
+        let mut links = r["data"].as_array().unwrap().clone();
+        links.retain(|e| e["name"] == "one" || e["name"] == "two");
+        links.sort_by_key(|e| e["name"].to_string());
+        assert_eq!(links.len(), 2, "{r}");
+        links
+    };
+    for role in ["guest", "reviewer", "operator"] {
+        let r = call(&c, Some(role), "fs_list", args.clone()).await;
+        assert!(!r.to_string().contains("broken"), "{role}: {r}");
+        assert!(links(&r).iter().all(|e| e.get("link").is_none()), "{role}: {r}");
+        let mut keys = links(&r).into_iter().map(|e| {
+            let keys = e.as_object().unwrap().keys().cloned();
+            keys.collect::<Vec<_>>()
+        });
+        assert_eq!(keys.next(), keys.next(), "{role}");
+    }
+    // The Owner is.
+    let r = links(&call(&c, None, "fs_list", args).await);
+    assert!(r[0].get("broken").is_none());
+    assert_eq!(r[1]["broken"], true);
+}
+
+/// What the Owner set for themselves isn't in any answer about the shared project's settings
+/// or actions, whatever the role: no value, no path, and nothing that differs by what is set.
+#[tokio::test]
+async fn settings_answers_in_a_share_hold_only_the_projects() {
+    const SETS: &str = "files,sessions,dispatch,approve,install,settings";
+    let c = child().await;
+    let own = c.home.join(".ikenga/settings.json");
+    let project = c.project.join(".ikenga/settings.json");
+    let read = json!({ "scope": "project", "projectId": PROJECT });
+    let write_one = json!({
+        "scope": "project", "projectId": PROJECT, "field": "engines.resumeTerminals", "value": false
+    });
+    let asked = |cmd: &'static str| match cmd {
+        "settings_write_field" => write_one.clone(),
+        "settings_read_file" => read.clone(),
+        _ => json!({ "projectId": PROJECT }),
+    };
+    let cmds = [
+        "settings_read_file",
+        "settings_write_field",
+        "actions_read_files",
+        "actions_trust_status",
+    ];
+    // Nothing set, much set, and a file that can't be read as settings.
+    let much = json!({
+        "$schema": "urn:ikenga:settings:v1", "version": 1,
+        "workspace": { "userName": "OWNER-NAME", "sidebarCollapsed": true },
+        "engines": {
+            "customShellProfiles": [{ "id": "OWNER-SHELL" }], "resumeTerminals": true,
+            "claudeTerminalsAsk": true
+        },
+        "projects": { "extraRoots": ["/OWNER-FOLDER"] },
+        "storage": { "screenshotDirectory": "/OWNER-SHOTS" },
+        "appearance": { "theme": "C" }
+    });
+    let kept = json!({
+        "$schema": "urn:ikenga:settings:v1", "version": 1,
+        "workspace": { "artifact": { "stackMode": "expanded" } }
+    });
+    let states = [None, Some(much.to_string()), Some("{ OWNER-BROKEN".to_string())];
+    for role in ["guest", "reviewer", "operator"] {
+        for cmd in cmds {
+            let caps = if role == "guest" { "files,sessions" } else { SETS };
+            let mut answers = Vec::new();
+            for state in &states {
+                write(&project, &kept.to_string());
+                match state {
+                    Some(text) => write(&own, text),
+                    None => drop(std::fs::remove_file(&own)),
+                }
+                let r = call_with_caps(&c, Some(role), caps, cmd, asked(cmd)).await;
+                let text = r.to_string();
+                assert!(!text.contains("OWNER"), "{role} {cmd}: {text}");
+                for private in [&c.home, &c.data] {
+                    let private = private.to_string_lossy();
+                    assert!(!text.contains(private.as_ref()), "{role} {cmd}: {text}");
+                }
+                answers.push(text);
+            }
+            answers.dedup();
+            assert_eq!(answers.len(), 1, "{role} {cmd}: {answers:#?}");
+        }
+    }
+
+    // What the project's own file says is there, and the rest are the defaults.
+    write(&own, &much.to_string());
+    write(&project, &kept.to_string());
+    let r = call_with_caps(&c, Some("operator"), SETS, "settings_write_field", write_one).await;
+    assert_eq!(r["ok"], true, "{r}");
+    for r in [r, call(&c, Some("guest"), "settings_read_file", read.clone()).await] {
+        let of = |path: &str| r["data"]["effective"].pointer(path).cloned();
+        assert_eq!(of("/workspace/artifact/stackMode"), Some(json!("expanded")), "{r}");
+        assert_eq!(of("/engines/resumeTerminals"), Some(json!(false)), "{r}");
+        assert_eq!(of("/workspace/userName"), Some(json!("")), "{r}");
+        assert_eq!(r["data"]["projectPresent"], true);
+    }
+    // The write went to the project's file, and the Owner reads their own as ever.
+    assert!(std::fs::read_to_string(&project).unwrap().contains("resumeTerminals"));
+    let r = call(&c, None, "settings_read_file", read).await;
+    assert_eq!(r["data"]["effective"]["workspace"]["userName"], "OWNER-NAME", "{r}");
+    assert_eq!(r["data"]["personalPath"], own.to_string_lossy().as_ref());
+}
+
+/// A package's settings, in a share, are what it came with, whatever is stored.
+#[tokio::test]
+async fn a_packages_settings_in_a_share_are_the_ones_it_came_with() {
+    const PKG: &str = "com.test.kept";
+    let c = child_with_pkg(Some(PKG)).await;
+    let db = Arc::new(crate::db::PaDb::new(c.data.join("ikenga.db")));
+    let pool = db.ensure_pool().await.unwrap();
+    let ask = || json!({ "pkgId": PKG });
+    let none = json!({ "pkgId": "com.test.none" });
+    let mut answers = Vec::new();
+    for stored in [None, Some("columns"), Some("api_key"), Some("gone")] {
+        if let Some(key) = stored {
+            sqlx::query(
+                "INSERT INTO pkg_installed (id, version, ikenga_api, manifest_json, \
+                 install_path, enabled, installed_at) VALUES (?, '1', '1', '{}', '/x', 1, 0) \
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(PKG)
+            .execute(&pool)
+            .await
+            .unwrap();
+            crate::pkg::settings_values::set(&db, PKG, key, &json!("OWNER")).await.unwrap();
+        }
+        for role in ["guest", "reviewer", "operator"] {
+            let r = call(&c, Some(role), "pkg_settings_get", ask()).await;
+            assert_eq!(r["data"]["values"], json!({ "columns": 3 }), "{role}: {r}");
+            assert!(!r.to_string().contains("OWNER"), "{role}: {r}");
+            answers.push(r.to_string());
+            let r = call(&c, Some(role), "pkg_settings_get", none.clone()).await;
+            assert_eq!(r["data"]["values"], json!({}), "{role}: {r}");
+        }
+    }
+    answers.dedup();
+    assert_eq!(answers.len(), 1, "{answers:#?}");
+
+    // The Owner has their own, and no key among them, stored as one or not.
+    let r = call(&c, None, "pkg_settings_get", ask()).await;
+    assert_eq!(r["data"]["values"], json!({ "columns": "OWNER" }), "{r}");
+    let set = |key: &str| json!({ "pkgId": PKG, "key": key, "value": "x" });
+    let mine = |args| call_with_caps(&c, None, "files,settings", "pkg_settings_set", args);
+    let r = mine(set("api_key")).await;
+    assert!(r["error"].as_str().unwrap().contains("Settings, Secrets"), "{r}");
+    let r = mine(set("columns")).await;
+    assert_eq!(r["ok"], true, "{r}");
+}
+
+/// Someone who may change files may rename and delete a link in the project, wherever it
+/// leads, and is told nothing about where that is.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_member_changes_a_link_itself_and_learns_nothing_of_its_end() {
+    let c = child().await;
+    let p = &c.project;
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let outside = c.outside.parent().unwrap().join("other");
+    write(&outside.join("there.txt"), "kept");
+    write(&p.join("own.txt"), "own");
+    write(&p.join(".git/config"), "git");
+    let ends = [
+        ("own", p.join("own.txt")),
+        ("there", outside.join("there.txt")),
+        ("not-there", outside.join("no.txt")),
+        ("folder", outside.clone()),
+        ("git-dir", p.join(".git")),
+    ];
+    for role in ["guest", "reviewer", "operator"] {
+        for (name, end) in &ends {
+            let _ = std::fs::remove_file(p.join(name));
+            std::os::unix::fs::symlink(end, p.join(name)).unwrap();
+        }
+        let may = role == "operator";
+        let caps = if may { "files,sessions,dispatch" } else { "files,sessions" };
+        let mut answers = Vec::new();
+        for (name, end) in &ends {
+            let args = json!({ "from": s(&p.join(name)), "toName": format!("{name}-new") });
+            let renamed = call_with_caps(&c, Some(role), caps, "fs_rename", args).await;
+            assert_eq!(renamed["ok"], may, "{role} {name}: {renamed}");
+            let now = p.join(if may { format!("{name}-new") } else { name.to_string() });
+            assert_eq!(&std::fs::read_link(&now).unwrap(), end, "{role} {name}");
+            let args = json!({ "path": s(&now) });
+            let trashed = call_with_caps(&c, Some(role), caps, "fs_trash", args).await;
+            assert_eq!(trashed["ok"], may, "{role} {name}: {trashed}");
+            assert_eq!(now.symlink_metadata().is_err(), may, "{role} {name}");
+            answers.push(format!("{renamed}{trashed}").replace(name, "X"));
+        }
+        // The same answer for each, but for its own name.
+        answers.dedup();
+        assert_eq!(answers.len(), 1, "{role}: {answers:?}");
+    }
+    assert_eq!(std::fs::read_to_string(outside.join("there.txt")).unwrap(), "kept");
+    assert_eq!(std::fs::read_to_string(p.join("own.txt")).unwrap(), "own");
+    assert!(p.join(".git/config").exists());
+
+    // By no name does one get at a `.git` that is a link, nor at one in a folder outside.
+    std::os::unix::fs::symlink(&outside, p.join("way-out")).unwrap();
+    std::os::unix::fs::symlink(&outside, outside.join("deep")).unwrap();
+    std::fs::create_dir(p.join("repo")).unwrap();
+    std::os::unix::fs::symlink(p.join(".git"), p.join("repo/.git")).unwrap();
+    std::os::unix::fs::symlink(p.join(".git"), p.join("repo/.GIT ")).unwrap();
+    for no in ["repo/.git", "repo/.git/", "repo/./.git", "repo/.GIT ", "way-out/deep"] {
+        let at = format!("{}/{no}", s(p));
+        for (cmd, args) in [
+            ("fs_trash", json!({ "path": at })),
+            ("fs_rename", json!({ "from": at, "toName": "x" })),
+        ] {
+            let caps = "files,sessions,dispatch";
+            let r = call_with_caps(&c, Some("operator"), caps, cmd, args).await;
+            assert_eq!(r["ok"], false, "{cmd} {no}: {r}");
+        }
+        assert!(p.join(no.trim_end_matches('/')).symlink_metadata().is_ok(), "{no}");
+    }
+}
+
+/// A share of one file names that file, and gives nothing to rename or delete: not when it
+/// is a link, nor by a link that leads to it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_one_file_member_changes_no_link() {
+    let c = child().await;
+    let p = &c.project;
+    write(&p.join("page.html"), "page");
+    std::os::unix::fs::symlink("page.html", p.join("shared.html")).unwrap();
+    for shared in ["shared.html", "page.html"] {
+        for at in ["shared.html", "page.html"] {
+            let at = p.join(at).to_string_lossy().into_owned();
+            for (cmd, args) in [
+                ("fs_trash", json!({ "path": at })),
+                ("fs_rename", json!({ "from": at, "toName": "x.html" })),
+            ] {
+                let caps = "files,sessions,dispatch";
+                let r = call_one_file(&c, "operator", caps, shared, cmd, args).await;
+                assert_eq!(r["ok"], false, "{shared} {cmd} {at}: {r}");
+            }
+        }
+    }
+    assert!(p.join("shared.html").symlink_metadata().unwrap().is_symlink());
+    assert_eq!(std::fs::read_to_string(p.join("page.html")).unwrap(), "page");
 }
 
 /// `GET /__viewer/<token>/<rel>`: the status a mounted path answers.
@@ -1310,4 +1738,172 @@ async fn an_artifact_guest_in_a_sub_folder_reads_that_folder_only() {
         let r = guest("fs_read", json!({ "path": p })).await;
         assert!(refused_quietly(&r), "{p}: {r}");
     }
+}
+
+/// A project that goes to a new owner (`access::handover_child`): what the
+/// old owner's child lists, put in its place by the new owner's, twice as if
+/// it was once, taken back whole, and beside what was there already.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_project_arrives_with_its_conversations_and_can_be_taken_back() {
+    use crate::server::operator::handover::{claude_folder, CLAUDE, EVENTS, PARCEL, PROJECT as FILES};
+    const HANDOVER: &str = "33333333-3333-4333-8333-333333333333";
+    const TALK: &str = "44444444-4444-4444-8444-444444444444";
+    async fn pool(c: &Child) -> sqlx::SqlitePool {
+        let db = crate::db::PaDb::new(c.data.join("ikenga.db"));
+        db.ensure_pool().await.unwrap()
+    }
+    async fn count(p: &sqlx::SqlitePool, table: &str) -> i64 {
+        let sql = format!("SELECT COUNT(*) FROM {table}");
+        sqlx::query_scalar(&sql).fetch_one(p).await.unwrap()
+    }
+
+    let old = child().await;
+    let p = pool(&old).await;
+    let root = old.project.to_string_lossy().into_owned();
+    for (id, project, cwd, external) in [
+        (TALK, Some(PROJECT), format!("{root}/docs"), Some(SESSION)),
+        // Without a project of its own, but in its folder.
+        ("talk-two", None, root.clone(), Some("made-up-codex")),
+        // Somewhere else, and in a folder that only begins the same.
+        ("talk-other", None, format!("{root}-more"), None),
+    ] {
+        sqlx::query(
+            "INSERT INTO chi_cache (run_id, engine_id, external_id, title, cwd, mode, status, \
+               output_path, output_truncated, owner, started_at, last_seen_at, session_mode, \
+               live_state, project_id) VALUES (?, 'claude-code', ?, 'A talk', ?, \
+               'bypassPermissions', 'done', '/old', 0, 'conversation', '2026-10-01', \
+               '2026-10-02', 'live', 'parked', ?)",
+        )
+        .bind(id)
+        .bind(external)
+        .bind(cwd)
+        .bind(project)
+        .execute(&p)
+        .await
+        .unwrap();
+    }
+    let tobi = PrincipalId::new_v7().to_string();
+    let me = PrincipalId::new_v7().to_string();
+    for (path, author) in [
+        (format!("{root}/docs/brief.md"), None),
+        (format!("{root}/docs/brief.md"), Some(me.as_str())),
+        ("/elsewhere/a.md".to_string(), None),
+    ] {
+        sqlx::query(
+            "INSERT INTO artifact_comments (artifact_path, selector, text, status, created_at, \
+               author_principal_id) VALUES (?, 'body', 'hm', 'open', 1, ?)",
+        )
+        .bind(path)
+        .bind(author)
+        .execute(&p)
+        .await
+        .unwrap();
+    }
+    sqlx::raw_sql(&format!(
+        "INSERT INTO studio_threads (id, folder_path, created_at, last_message_at) \
+           VALUES ('th', '{root}/docs', 1, 2); \
+         INSERT INTO studio_messages (thread_id, role, content_md, created_at) \
+           VALUES ('th', 'user', 'hello', 1)"
+    ))
+    .execute(&p)
+    .await
+    .unwrap();
+
+    let list = broker_call(&old, "handover_projects", json!({})).await;
+    assert_eq!(list["data"]["projects"][0]["id"], PROJECT, "{list}");
+    let rows = broker_call(&old, "handover_export", json!({ "projectId": PROJECT })).await;
+    assert_eq!(rows["ok"], true, "{rows}");
+    let rows = &rows["data"];
+    let talks = rows["conversations"].as_array().unwrap().iter();
+    let mut talks: Vec<_> = talks.map(|c| c["run_id"].as_str().unwrap()).collect();
+    talks.sort_unstable();
+    assert_eq!(talks, [TALK, "talk-two"]);
+    assert_eq!(rows["comments"].as_array().unwrap().len(), 2);
+    // Nobody but the broker asks for it.
+    let args = json!({ "projectId": PROJECT });
+    let got = call(&old, None, "handover_export", args).await;
+    assert_ne!(got["ok"], true, "{got}");
+
+    let new = child().await;
+    let q = pool(&new).await;
+    let home = new.home.clone();
+    let to = home.join("proj");
+    let parcel = home.join(format!("{PARCEL}{HANDOVER}"));
+    let slug = claude_folder(&to);
+    let talk = home.join(".claude/projects").join(&slug).join(format!("{SESSION}.jsonl"));
+    let pack = || {
+        write(&parcel.join(FILES).join("docs/brief.md"), "the brief");
+        write(&parcel.join("rows.json"), &rows.to_string());
+        write(&parcel.join(CLAUDE).join(&slug).join(format!("{SESSION}.jsonl")), "{}\n");
+        write(
+            &parcel.join(EVENTS).join(format!("{TALK}.events.ndjson")),
+            &format!("{{\"session\":\"{TALK}\"}}\n{{\"path\":\"/x/session-files/{TALK}/a\"}}\n"),
+        );
+    };
+    pack();
+    let args = json!({ "id": HANDOVER, "root": to, "from": tobi, "me": me });
+    for _ in 0..2 {
+        let made = broker_call(&new, "handover_import", args.clone()).await;
+        assert_eq!(made["ok"], true, "{made}");
+        // It had a project of that id.
+        assert_eq!(made["data"]["projectId"], format!("{PROJECT}-2"));
+        assert_eq!((&made["data"]["goingOn"], &made["data"]["readOnly"]), (&json!(1), &json!(1)));
+    }
+    assert_eq!(count(&q, "projects WHERE id LIKE 'shared-proj%'").await, 2);
+    assert_eq!(count(&q, "chi_cache").await, 2);
+    assert!(to.join("docs/brief.md").is_file() && talk.is_file());
+    let events = new.data.join(format!("chi-cache/{TALK}.events.ndjson"));
+    assert!(events.is_file());
+    let docs = to.join("docs").to_string_lossy().into_owned();
+    let (cwd, mode, external): (String, String, Option<String>) =
+        sqlx::query_as("SELECT cwd, mode, external_id FROM chi_cache WHERE run_id = ?")
+            .bind(TALK)
+            .fetch_one(&q)
+            .await
+            .unwrap();
+    assert_eq!((cwd, mode.as_str(), external.as_deref()), (docs, "default", Some(SESSION)));
+    // Whose comment it is, seen from here.
+    let authors: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT author_principal_id FROM artifact_comments ORDER BY id")
+            .fetch_all(&q)
+            .await
+            .unwrap();
+    assert_eq!(authors, [Some(tobi.clone()), None]);
+    let list = call(&new, None, "session_list", json!({})).await;
+    assert!(list.to_string().contains(TALK), "{list}");
+
+    let gone = broker_call(&new, "handover_forget", args.clone()).await;
+    assert_eq!(gone["ok"], true, "{gone}");
+    for table in ["chi_cache", "artifact_comments", "studio_threads", "studio_messages"] {
+        assert_eq!(count(&q, table).await, 0, "{table}");
+    }
+    assert!(!to.exists() && !talk.exists() && !events.exists());
+    assert!(parcel.join(FILES).join("docs/brief.md").is_file());
+
+    // The same conversation is here already: it gets an id of its own.
+    write(&events, "mine\n");
+    std::fs::remove_dir_all(&parcel).unwrap();
+    pack();
+    let made = broker_call(&new, "handover_import", args.clone()).await;
+    assert_eq!(made["ok"], true, "{made}");
+    assert_eq!(std::fs::read_to_string(&events).unwrap(), "mine\n");
+    let ids: Vec<String> =
+        sqlx::query_scalar("SELECT run_id FROM chi_cache WHERE external_id = ?")
+            .bind(SESSION)
+            .fetch_all(&q)
+            .await
+            .unwrap();
+    assert!(ids.len() == 1 && ids[0] != TALK, "{ids:?}");
+    let log = new.data.join(format!("chi-cache/{}.events.ndjson", ids[0]));
+    let log = std::fs::read_to_string(log).unwrap();
+    assert!(!log.contains(TALK) && log.matches(&ids[0]).count() == 2, "{log}");
+
+    // A folder that is in the way is theirs, and stays.
+    broker_call(&new, "handover_forget", args.clone()).await;
+    write(&to.join("mine.txt"), "mine");
+    let refused = broker_call(&new, "handover_import", args).await;
+    assert!(refused["error"].as_str().unwrap().starts_with("conflict"), "{refused}");
+    assert!(to.join("mine.txt").is_file());
+    assert_eq!(count(&q, "chi_cache").await, 0);
 }

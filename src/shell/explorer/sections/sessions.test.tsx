@@ -1,10 +1,13 @@
-import { cleanup, render, renderHook, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, render as draw, renderHook, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/terminal/single-terminal', () => ({ createTerminalSession: vi.fn(() => 's1') }));
 vi.mock('@/lib/panes/pane-store', () => ({
 	usePaneStore: Object.assign(() => null, {
+		subscribe: () => () => {},
 		getState: () => ({ focusedId: 'p1', addTab: vi.fn(), placeView: vi.fn() }),
 	}),
 }));
@@ -13,6 +16,15 @@ import { useShellStore } from '@/lib/shell/shell-store';
 import type { Project } from '@/lib/tauri-cmd';
 import { type TerminalTab, useTerminalStore } from '@/terminal/session-store';
 import { SessionsSection, useProjectSessions } from './sessions';
+
+const render = (ui: ReactNode) => {
+	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	return draw(ui, {
+		wrapper: ({ children }) => (
+			<QueryClientProvider client={client}>{children}</QueryClientProvider>
+		),
+	});
+};
 
 afterEach(() => {
 	cleanup();
@@ -76,10 +88,18 @@ describe('sessions by project', () => {
 	});
 	const seed = () => {
 		useShellStore.setState({
-			projects: [project('app', '/code/app'), project('nested', '/code/app/nested'), project('home', null)],
+			projects: [
+				project('app', '/code/app'),
+				project('nested', '/code/app/nested'),
+				project('home', null),
+			],
 		});
 		useTerminalStore.setState({
-			tabs: [tab('in-app', '/code/app/src'), tab('in-nested', '/code/app/nested'), tab('loose', '/tmp')],
+			tabs: [
+				tab('in-app', '/code/app/src'),
+				tab('in-nested', '/code/app/nested'),
+				tab('loose', '/tmp'),
+			],
 		});
 	};
 	const idsFor = (projectId: string) => {
@@ -101,11 +121,11 @@ describe('sessions by project', () => {
 	it("lists this project's sessions, with the rest one click away", async () => {
 		seed();
 		render(<SessionsSection projectId="app" />);
-		expect(screen.getByTitle('in-app')).toBeDefined();
-		expect(screen.queryByTitle('loose')).toBeNull();
+		expect(screen.getByTitle(/\/code\/app\/src$/)).toBeDefined();
+		expect(screen.queryByTitle(/\/tmp$/)).toBeNull();
 		await userEvent.click(screen.getByText('2 in other folders'));
-		expect(screen.getByTitle('loose')).toBeDefined();
-		expect(screen.getByTitle('in-nested')).toBeDefined();
+		expect(screen.getByTitle(/\/tmp$/)).toBeDefined();
+		expect(screen.getByTitle(/nested$/)).toBeDefined();
 	});
 
 	it('says none are here, without hiding that others are open', () => {
@@ -113,7 +133,7 @@ describe('sessions by project', () => {
 		useTerminalStore.setState({ tabs: [tab('loose', '/tmp')] });
 		render(<SessionsSection projectId="app" />);
 		expect(screen.getByText('None in this project')).toBeDefined();
-		expect(screen.getByRole('button', { name: 'Start a session' })).toBeDefined();
+		expect(screen.getByRole('button', { name: 'New session' })).toBeDefined();
 		expect(screen.getByText('1 in other folders')).toBeDefined();
 	});
 });

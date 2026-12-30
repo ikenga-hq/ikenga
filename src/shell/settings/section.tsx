@@ -151,7 +151,7 @@ export function Choice<T extends string>({
 				<label
 					key={o.value}
 					className={cn(
-						'cursor-pointer rounded-[var(--radius-sm)] px-2.5 py-1 text-[13px] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring has-[:focus-visible]:outline-solid',
+						'relative cursor-pointer rounded-[var(--radius-sm)] px-2.5 py-1 text-[13px] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring has-[:focus-visible]:outline-solid',
 						value === o.value
 							? 'bg-[var(--bg-raised)] font-medium text-foreground'
 							: 'text-muted-foreground hover:text-foreground'

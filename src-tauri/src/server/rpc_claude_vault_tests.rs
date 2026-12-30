@@ -1132,7 +1132,14 @@ async fn import_is_confined_to_the_allowlist() {
     for (source, why) in [
         (v.outside.join("secret.md"), "outside allowlist"),
         (v.data.join("secret.json"), "daemon's data directory"),
-        (PathBuf::from("/etc/hostname"), "outside allowlist"),
+        (
+            PathBuf::from(if cfg!(windows) {
+                r"C:\Windows\win.ini"
+            } else {
+                "/etc/hostname"
+            }),
+            "outside allowlist",
+        ),
     ] {
         let e = err(
             r,

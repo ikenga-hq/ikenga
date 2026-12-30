@@ -35,7 +35,7 @@ import { createKeyClaims, MAX_IMPORT_FILE_BYTES, resolveImportIcon } from './vsc
  *  seam for this one constant). */
 const GATED_RUN_KINDS = new Set(['shell', 'iyke', 'skill', 'workflow']);
 
-function decode(bytes: number[]): string {
+function decode(bytes: Uint8Array): string {
 	return new TextDecoder('utf-8', { fatal: false }).decode(new Uint8Array(bytes));
 }
 

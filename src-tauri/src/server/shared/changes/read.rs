@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use super::super::git::{self, GitOut, GitPaths, GitSandbox, SandboxExtras};
 use super::disk::{self, Node};
 use super::parts::{self, Hunk, Raw, Section, MODE};
+use super::super::win_path;
 use super::*;
 
 /// Per git command. Past it the read fails with a reason; it never shows less.
@@ -35,7 +36,7 @@ pub struct Repo {
     objects: PathBuf,
     /// The index as it was copied from.
     copied: String,
-    knows_who: tokio::sync::OnceCell<bool>,
+    asked: tokio::sync::OnceCell<Asked>,
     /// The person's own attributes file.
     attributes: Option<PathBuf>,
 }
@@ -87,6 +88,7 @@ pub struct Snapshot {
     pub head: Option<String>,
     pub blocked: Option<&'static str>,
     pub identity: bool,
+    pub hooks: bool,
     pub files: Vec<State>,
     pub staged: String,
 }
@@ -97,10 +99,11 @@ struct Prefs {
     attributes: Option<PathBuf>,
 }
 
-fn plain_git(cwd: &Path) -> crate::executor::SpawnSpec {
-    let mut spec = crate::executor::SpawnSpec::new("git");
+/// `of`: something in the project it is asked for.
+fn plain_git(cwd: &Path, of: &Path) -> crate::executor::SpawnSpec {
+    let mut spec = crate::executor::SpawnSpec::new(git::program(of));
     super::super::chi_exec::inherit_scrubbed_env(&mut spec);
-    spec.current_dir(cwd)
+    spec.current_dir(win_path::for_git(cwd))
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C");
     spec
@@ -110,7 +113,7 @@ async fn prefs(paths: &GitPaths) -> Result<Prefs, String> {
     // Outside any repository, so only the system's and the person's own config
     // is read. `git config` runs no program.
     let ask = |args: Vec<String>| async move {
-        let mut spec = plain_git(&std::env::temp_dir());
+        let mut spec = plain_git(&std::env::temp_dir(), &paths.objects);
         spec.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
         spec.env("GIT_DIR", "/dev/null");
         spec.args(args);
@@ -123,7 +126,7 @@ async fn prefs(paths: &GitPaths) -> Result<Prefs, String> {
         "config",
         "-z",
         "--get-regexp",
-        r"^core\.(autocrlf|eol|precomposeunicode|excludesfile|attributesfile)$",
+        r"^core\.(autocrlf|eol|symlinks|precomposeunicode|excludesfile|attributesfile)$",
     ]))
     .await?;
     let mut core = Vec::new();
@@ -208,7 +211,7 @@ impl Repo {
             sandbox: git::open_sandbox(paths, prefs.extras).await?,
             attributes: prefs.attributes,
             copied,
-            knows_who: Default::default(),
+            asked: Default::default(),
             root,
             git_dir,
             objects,
@@ -222,7 +225,7 @@ impl Repo {
         let may = move |p: &Path| check(p).is_ok();
         let paths = git::prepare_git_paths(self.root.clone(), may).await?;
         let paths = paths.ok_or("bad object: the repository went away")?;
-        git::refresh_sandbox(&self.sandbox, &paths)?;
+        git::refresh_sandbox(&mut self.sandbox, &paths)?;
         self.copied = copied;
         Ok(())
     }
@@ -258,7 +261,9 @@ impl Repo {
         stdin: Option<Vec<u8>>,
         cap: u64,
     ) -> Result<GitOut, String> {
-        git::run_fed(self.spec(args), stdin, cap, TIMEOUT_SECS).await
+        let out = git::run_fed(self.spec(args), stdin, cap, TIMEOUT_SECS).await?;
+        self.sandbox.outdated()?;
+        Ok(out)
     }
 
     pub async fn ok(&self, args: &[&str], stdin: Option<Vec<u8>>, cap: u64) -> Result<Vec<u8>, String> {
@@ -296,7 +301,7 @@ impl Repo {
             None => "--no-filters".into(),
         };
         let mut spec = self.spec(&["hash-object", "-w", "--stdin", &at]);
-        spec.env("GIT_OBJECT_DIRECTORY", &self.objects);
+        spec.env("GIT_OBJECT_DIRECTORY", win_path::for_git(&self.objects));
         let out = git::run_fed(spec, Some(bytes), 4096, TIMEOUT_SECS).await?;
         let oid = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if !out.success || !is_oid(&oid) {
@@ -355,7 +360,7 @@ impl Repo {
     pub async fn tree_of(&self, index: &Path) -> Result<String, String> {
         let mut spec = self.spec(&["write-tree"]);
         spec.env("GIT_INDEX_FILE", index);
-        spec.env("GIT_OBJECT_DIRECTORY", &self.objects);
+        spec.env("GIT_OBJECT_DIRECTORY", win_path::for_git(&self.objects));
         let out = git::run_fed(spec, None, 4096, TIMEOUT_SECS).await?;
         if !out.success {
             return Err(format!("git write-tree failed: {}", out.stderr.trim()));
@@ -371,7 +376,7 @@ impl Repo {
         by: &super::member_commit::Author,
     ) -> Result<String, String> {
         let mut spec = self.spec(args);
-        spec.env("GIT_OBJECT_DIRECTORY", &self.objects);
+        spec.env("GIT_OBJECT_DIRECTORY", win_path::for_git(&self.objects));
         for who in ["AUTHOR", "COMMITTER"] {
             spec.env(format!("GIT_{who}_NAME"), &by.name);
             spec.env(format!("GIT_{who}_EMAIL"), &by.email);
@@ -422,48 +427,96 @@ impl Repo {
         std::fs::symlink_metadata(self.git_dir.join("index.lock")).is_ok()
     }
 
-    /// Whether git knows who commits. It would make a name up otherwise.
-    async fn identity(&self) -> Result<bool, String> {
-        self.knows_who
-            .get_or_try_init(|| self.ask_who())
-            .await
-            .copied()
+    /// What the settings say about committing.
+    pub(super) async fn asked(&self) -> Result<Asked, String> {
+        self.asked.get_or_try_init(|| self.ask()).await.copied()
     }
 
-    async fn ask_who(&self) -> Result<bool, String> {
-        if std::env::var_os("GIT_AUTHOR_EMAIL").is_some() {
-            return Ok(true);
-        }
-        let mut spec = plain_git(&self.root);
-        spec.env("GIT_DIR", &self.git_dir).args([
+    async fn ask(&self) -> Result<Asked, String> {
+        let mut spec = plain_git(&self.root, &self.root);
+        spec.env("GIT_DIR", win_path::for_git(&self.git_dir)).args([
             "config",
-            "--name-only",
+            "-z",
             "--get-regexp",
-            r"^(user|author|committer)\.(name|email)$",
+            r"^((user|author|committer)\.(name|email)|commit\.gpgsign|core\.hookspath|hook\..*\.event)$",
         ]);
-        let out = git::run_fed(spec, None, 64 * 1024, 5).await?;
-        Ok(knows_who(&String::from_utf8_lossy(&out.stdout)))
+        let out = git::run_fed(spec, None, 256 * 1024, 5).await?;
+        let set = String::from_utf8_lossy(&out.stdout).into_owned();
+        let set: Vec<(String, String)> = (set.split('\0').filter(|e| !e.is_empty()))
+            .map(|e| e.split_once('\n').unwrap_or((e, "")))
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect();
+        let names: Vec<&str> = set.iter().map(|(k, _)| k.as_str()).collect();
+        let identity =
+            std::env::var_os("GIT_AUTHOR_EMAIL").is_some() || knows_who(&names.join("\n"));
+        // Alone in its line a setting means yes, and then it has no value.
+        let no = ["false", "no", "off", "0"];
+        let signs = set.iter().rev().find(|(k, _)| k == "commit.gpgsign");
+        let signs = signs.is_some_and(|(_, v)| !no.contains(&v.to_lowercase().as_str()));
+        let (root, git_dir) = (self.root.clone(), self.git_dir.clone());
+        let hooks = blocking(move || has_hooks(&root, &git_dir, &set)).await?;
+        Ok(Asked {
+            identity,
+            hooks,
+            signs,
+        })
     }
 
-    async fn status(&self) -> Result<Vec<u8>, String> {
+    /// The files git doesn't know, where it isn't left to look for them itself. They are
+    /// those beside the index of this sandbox, so they hold until that is refreshed.
+    async fn new_files(&self) -> Result<Vec<String>, String> {
+        if !cfg!(windows) {
+            return Ok(Vec::new());
+        }
+        let found = git::known_and_new(&self.root, &self.sandbox.dir).await;
+        Ok(found.map_err(too_many)?.1)
+    }
+
+    /// `new`: from [`Self::new_files`].
+    async fn status(&self, new: &[String]) -> Result<Vec<u8>, String> {
         let args = [
             "status",
             "--porcelain=v2",
             "-z",
             "--branch",
             "--no-renames",
-            "--untracked-files=all",
+            if cfg!(windows) {
+                "--untracked-files=no"
+            } else {
+                "--untracked-files=all"
+            },
             // `none` would run git inside each submodule, under its config.
             "--ignore-submodules=all",
         ];
-        self.ok(&args, None, LIST_CAP).await.map_err(too_many)
+        let mut tries = 0;
+        let mut out = loop {
+            self.sandbox.renew()?;
+            match self.ok(&args, None, LIST_CAP).await {
+                Err(e) if e == git::PACKED && tries < 5 => tries += 1,
+                r => break r.map_err(too_many)?,
+            }
+        };
+        for path in new {
+            out.extend_from_slice(format!("? {path}\0").as_bytes());
+        }
+        Ok(out)
+    }
+
+    /// Whether what is on disk at `path` isn't in a commit, or not as it is.
+    pub async fn is_changed(&self, path: &str) -> Result<bool, String> {
+        let new = self.new_files().await?;
+        let all = parse_status(&self.status(&new).await?)?;
+        Ok(all.entries.contains_key(path.as_bytes()))
     }
 
     pub async fn snapshot(&mut self, place: &Place) -> Result<Snapshot, String> {
         // Listed once to know which files to look at, and again once they were.
         // What git says about a file holds only if the file is the same before
         // and after git read it; one that isn't is `CHANGING`.
-        let mut listed = parse_status(&self.status().await?)?;
+        // Looking through the folders takes the longest, so that is done once: what
+        // happens to one of the new files meanwhile shows when it is read.
+        let mut new = self.new_files().await?;
+        let mut listed = parse_status(&self.status(&new).await?)?;
         // The index was copied a moment before `HEAD` was read. A commit in
         // between would make what it committed look staged the other way round.
         for _ in 0..3 {
@@ -471,7 +524,8 @@ impl Repo {
                 break;
             }
             self.refresh(place).await?;
-            listed = parse_status(&self.status().await?)?;
+            new = self.new_files().await?;
+            listed = parse_status(&self.status(&new).await?)?;
         }
         let apart = index_print(&self.git_dir) != self.copied;
         if listed.entries.len() > MAX_FILES {
@@ -484,19 +538,28 @@ impl Repo {
             Some(h) => {
                 // From here on this sandbox is at that commit, wherever the
                 // branch goes meanwhile: everything below is about one state.
-                let at = self.sandbox.dir.join("HEAD");
-                std::fs::write(&at, format!("{h}\n")).map_err(|e| format!("pin HEAD: {e}"))?;
+                self.sandbox.pin(h)?;
                 h.clone()
             }
             None => self.empty_tree().await?,
         };
-        let paths: Vec<Vec<u8>> = listed.entries.into_keys().collect();
         let root = self.root.clone();
+        let entries = listed.entries;
         let (paths, before) = blocking(move || {
+            // Git gives up on one of these, and says less about why.
+            for (p, _) in entries.iter().filter(|(_, e)| !e.untracked) {
+                if at(&root, p).is_ok_and(|p| disk::open(&p).is_err_and(|e| disk::is_held(&e))) {
+                    return Err(format!(
+                        "{} is open in another program that lets nobody else read it. Close it there to see what changed.",
+                        String::from_utf8_lossy(p)
+                    ));
+                }
+            }
+            let paths: Vec<Vec<u8>> = entries.into_keys().collect();
             let before = stamps(&root, &paths);
-            (paths, before)
+            Ok((paths, before))
         })
-        .await?;
+        .await??;
         const DIFF: &[&str] = &[
             "--patch-with-raw",
             "-z",
@@ -515,12 +578,12 @@ impl Repo {
         let mut disk = vec!["diff", "--ignore-submodules=all"];
         disk.extend(DIFF);
         disk.extend([base.as_str(), "--"]);
-        let (status, cached, disk, filtered, identity) = tokio::join!(
-            self.status(),
+        let (status, cached, disk, filtered, asked) = tokio::join!(
+            self.status(&new),
             self.ok(&cached, None, DIFF_CAP),
             self.ok(&disk, None, DIFF_CAP),
             self.filtered(paths.iter()),
-            self.identity()
+            self.asked()
         );
         let mut st = parse_status(&status?)?;
         (st.head, st.branch, st.detached) = (listed.head, listed.branch, listed.detached);
@@ -591,10 +654,12 @@ impl Repo {
         for f in files.iter().filter(|f| f.index != f.head) {
             token.update(format!("{}\0{:?}\0", f.path, f.index));
         }
+        let asked = asked?;
         Ok(Snapshot {
             apart,
             blocked: self.under_way().or(conflict.then_some("conflict")),
-            identity: identity?,
+            identity: asked.identity,
+            hooks: asked.hooks,
             branch: st.branch,
             detached: st.detached,
             head: st.head,
@@ -631,6 +696,64 @@ impl Repo {
     }
 }
 
+/// See [`Repo::asked`].
+#[derive(Clone, Copy)]
+pub struct Asked {
+    /// Whether git knows who commits. It would make a name up otherwise.
+    pub identity: bool,
+    pub hooks: bool,
+    /// Whether commits are signed.
+    pub signs: bool,
+}
+
+/// What git runs at a commit, by the names it has.
+const HOOKS: [&str; 4] = [
+    "pre-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+];
+
+/// Whether a commit here runs something of the project's or the person's. `set`: the settings
+/// that say so, the last one of a name being the one that counts.
+fn has_hooks(root: &Path, git_dir: &Path, set: &[(String, String)]) -> bool {
+    // Newer versions of git take a program from the settings as well.
+    let named = |(k, v): &(String, String)| k.starts_with("hook.") && HOOKS.contains(&v.as_str());
+    if set.iter().any(named) {
+        return true;
+    }
+    let own = set.iter().rev().find(|(k, _)| k == "core.hookspath");
+    let dir = match own.map(|(_, v)| v.as_str()) {
+        Some(v) if !v.is_empty() => match (v.strip_prefix("~/"), crate::platform::home_dir()) {
+            (Some(rest), Some(home)) => home.join(rest),
+            _ => root.join(v),
+        },
+        _ => {
+            // Those of a second work tree are with the first.
+            let common = std::fs::read_to_string(git_dir.join("commondir"));
+            git_dir.join(common.unwrap_or_default().trim()).join("hooks")
+        }
+    };
+    // Not looked at on another computer. That it is set is enough to say so.
+    if win_path::leads_away(&dir, root) {
+        return true;
+    }
+    HOOKS.iter().any(|h| runs(&dir.join(h)))
+}
+
+fn runs(hook: &Path) -> bool {
+    let is = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.is_file());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        is(hook) && std::fs::metadata(hook).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        is(hook) || is(&hook.with_extension("exe"))
+    }
+}
+
 /// `names`: the identity settings that are set, one a line.
 pub fn knows_who(names: &str) -> bool {
     let has = |what: &str| {
@@ -640,9 +763,23 @@ pub fn knows_who(names: &str) -> bool {
     has("name") && has("email")
 }
 
-/// Which index is there. Git replaces it whole, so its identity tells.
+/// Which index is there. Git replaces it whole, so its identity tells. Windows
+/// gives a new file the identity of the one it replaces, and its clock is slow:
+/// there the checksum at the end tells.
 fn index_print(git_dir: &Path) -> String {
-    std::fs::symlink_metadata(git_dir.join("index")).map_or(String::new(), |m| disk::stat_print(&m))
+    let at = git_dir.join("index");
+    let print = std::fs::symlink_metadata(&at).map_or(String::new(), |m| disk::stat_print(&m));
+    #[cfg(windows)]
+    let print = {
+        use std::io::{Read as _, Seek as _};
+        let mut sum = Vec::new();
+        let _ = disk::open(&at).and_then(|mut f| {
+            f.seek(std::io::SeekFrom::End(-20))?;
+            f.read_to_end(&mut sum)
+        });
+        format!("{print}-{}", hex(sum))
+    };
+    print
 }
 
 fn no_repo() -> Fail {
@@ -745,7 +882,7 @@ fn parse_status(out: &[u8]) -> Result<Status, String> {
 pub const CHANGING: &str = "changing";
 
 /// Two writes this close together can carry the same time.
-const CLOCK_STEP: Duration = Duration::from_millis(10);
+const CLOCK_STEP: Duration = Duration::from_millis(if cfg!(windows) { 20 } else { 10 });
 /// The same where a file system keeps whole seconds only, or every other one
 /// (exFAT, HFS+, some network folders).
 const COARSE_STEP: Duration = Duration::from_secs(2);
@@ -768,15 +905,23 @@ enum Stamp {
     Unknown,
 }
 
+/// Where a path of git's is on disk. Git divides names with `/` alone.
+fn at(root: &Path, path: &[u8]) -> Result<PathBuf, String> {
+    let path = std::str::from_utf8(path).map_err(|e| e.to_string())?;
+    if cfg!(windows) && path.contains('\\') {
+        return Err(format!("Windows has no file named `{path}`"));
+    }
+    disk::inside(root, path)
+}
+
 /// What tells that a file was not written to: which one it is and when it last
 /// changed. Its contents would not do: a file saved by emptying and filling it
 /// is empty again at every save, with something else for git to read in between.
 fn stamp(root: &Path, path: &[u8]) -> Stamp {
-    let Ok(name) = std::str::from_utf8(path) else {
+    if std::str::from_utf8(path).is_err() {
         return Stamp::Unknown;
-    };
-    let at = disk::inside(root, name).ok();
-    let Some(m) = at.and_then(|p| std::fs::symlink_metadata(p).ok()) else {
+    }
+    let Some(m) = at(root, path).ok().and_then(|p| std::fs::symlink_metadata(p).ok()) else {
         return Stamp::Sure("-".into());
     };
     #[cfg(unix)]
@@ -830,7 +975,7 @@ fn node_at(root: &Path, path: &str) -> std::io::Result<(Node, Option<Vec<u8>>)> 
     if path.ends_with('/') {
         return Ok((Node::Other, None));
     }
-    match disk::inside(root, path) {
+    match at(root, path.as_bytes()) {
         Ok(p) => disk::read(&p, LINES_MAX),
         // Under a link or a file: git sees nothing there either.
         Err(_) => Ok((Node::Missing, None)),
@@ -873,10 +1018,17 @@ fn state_of(
     let odd_name = named.is_err();
     let path = named.unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
     let nested = path.ends_with('/');
+    let mut held = false;
     let (node, bytes) = if odd_name {
         (Node::Other, None)
     } else {
-        node_at(root, &path).map_err(|e| format!("read {path}: {e}"))?
+        match node_at(root, &path) {
+            Err(why) if e.untracked && disk::is_held(&why) => {
+                held = true;
+                (Node::Missing, None)
+            }
+            r => r.map_err(|e| format!("read {path}: {e}"))?,
+        }
     };
     let gitlink = e.head.0 == GITLINK || e.index.0 == GITLINK;
     let kind = match () {
@@ -892,6 +1044,9 @@ fn state_of(
         "submodule" => Some("submodule"),
         "repository" => Some("repository"),
         _ if odd_name => Some("name"),
+        _ if held => Some("held"),
+        // Where it leads is written down there as a place on this computer.
+        _ if cfg!(windows) && matches!(node, Node::Link(_)) => Some("link"),
         _ if filtered => Some("filter"),
         _ => None,
     };
@@ -934,6 +1089,9 @@ fn state_of(
         .collect();
     let plain = |m: u32| m & 0o170000 == 0o100000;
     let disk_mode = match &node {
+        // Windows doesn't know who may run a file: as git has it.
+        Node::File { .. } if cfg!(windows) && plain(e.index.0) => e.index.0,
+        Node::File { .. } if cfg!(windows) && plain(e.head.0) => e.head.0,
         Node::File { exec: true, .. } => 0o100755,
         Node::File { .. } => 0o100644,
         Node::Link(_) => LINK,
@@ -1111,12 +1269,30 @@ impl Repo {
 
 /// Everything that changed since the last commit.
 pub async fn view(place: &Place) -> Result<ChangesView, String> {
-    if cfg!(not(unix)) {
-        return Ok(ChangesView {
-            state: "unsupported",
-            ..Default::default()
-        });
-    }
+    let state = |state| ChangesView {
+        state,
+        ..Default::default()
+    };
+    let view = match view_ready(place).await {
+        Err(e) if e.contains(git::refusal::NETWORK) => state("unsupported"),
+        Err(e) if e.contains(git::refusal::NO_GIT) => state("noGit"),
+        r => r?,
+    };
+    let p = place.clone();
+    let interrupted = blocking(move || {
+        // One that is under way says "begun" as well.
+        (cfg!(windows) && !is_busy(&p.root))
+            .then(|| copies::interrupted(&p))
+            .flatten()
+    })
+    .await?;
+    Ok(ChangesView {
+        interrupted,
+        ..view
+    })
+}
+
+async fn view_ready(place: &Place) -> Result<ChangesView, String> {
     let (repo, s) = match look_at(place, FOR_THE_LIST).await? {
         Ok(found) => found,
         Err(not) => {
@@ -1136,11 +1312,13 @@ pub async fn view(place: &Place) -> Result<ChangesView, String> {
     }
     Ok(ChangesView {
         state: "ready",
+        interrupted: None,
         branch: s.branch,
         detached: s.detached,
         head: s.head,
         blocked: s.blocked,
         identity: s.identity,
+        hooks: s.hooks,
         locked: repo.locked(),
         files,
         staged: s.staged,

@@ -144,6 +144,36 @@ describe('share mode', () => {
 		expect(withShareQuery('ws://h/ws/fs')).toBe('ws://h/ws/fs');
 	});
 
+	it('says a project can only be read while its owner has no access, and stops saying it', async () => {
+		const { setShareMode } = await import('@/lib/transport');
+		const { connectionStateStore } = await import('@/lib/transport/connection-state');
+		__setT1SessionForTests(true);
+		setShareMode(selectionOf({ ...view, role: 'operator' }));
+		render(<ShareSession strip />);
+		expect(screen.getByText('You’re an Operator.')).toBeTruthy();
+		const now = (readOnly: boolean) => {
+			fetchMock.mockImplementation(async (_url, init) => {
+				const { cmd } = JSON.parse(String(init?.body)) as { cmd: string };
+				const data = cmd === 'access_shares_list' ? [{ ...view, readOnly }] : {};
+				return new Response(JSON.stringify({ ok: true, data }));
+			});
+			// The server closed a socket, and it is back.
+			act(() => {
+				connectionStateStore.accessLost('caps_changed');
+				connectionStateStore.socketConnected('s');
+			});
+		};
+		now(true);
+		expect(
+			await screen.findByText(
+				'You can only read it for now: ada no longer has access to this server.'
+			)
+		).toBeTruthy();
+		expect(currentShare()?.readOnly).toBe(true);
+		now(false);
+		expect(await screen.findByText('You’re an Operator.')).toBeTruthy();
+	});
+
 	it('covers the project once the server says the access is gone, and only then', async () => {
 		const { setShareMode, WebRemoteTransport } = await import('@/lib/transport');
 		setShareMode(selectionOf(view));

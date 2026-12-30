@@ -57,8 +57,10 @@ use self::ws_registry::{AccountEpochs, StillValid, WsRegistry};
 use super::auth::backend::{self, AccountsBackend, BrokerSessionStore, SessionCookieResolver};
 use super::auth::{self as auth_mod, json_error, PublicRoutes, Resolvers};
 use super::operator::accounts::{self, Actor};
+use super::operator::leaving::{Owners, Places};
 use super::operator::password::LoginVerifier;
 use super::operator::provision::{BootstrapAdmin, Provisioner, ProvisioningMode, UidRange};
+use super::operator::reaper::{HelperCommand, T1Reaper};
 use super::operator::{open_accounts, Opener, OperatorRoot};
 use super::{discovery, health, static_files::SpaStaticService, ServerConfig};
 use crate::executor::t1::T1Executor;
@@ -475,15 +477,17 @@ pub async fn serve(boot: BrokerBoot) -> anyhow::Result<()> {
         .idle_timeout_secs
         .map(Duration::from_secs)
         .unwrap_or(children::DEFAULT_IDLE_TIMEOUT);
+    let account_secrets_dir =
+        crate::executor::t1_account_env::dir_or_default(account_secrets_dir.as_deref());
+    let started = Arc::new(children::StartKeys::default());
     let launcher = Arc::new(T1Launcher {
         executor,
         exe: child_exe()?,
         root: root.clone(),
         pkgs_dir: config.pkgs_dir.clone(),
         idle_timeout,
-        account_secrets_dir: crate::executor::t1_account_env::dir_or_default(
-            account_secrets_dir.as_deref(),
-        ),
+        account_secrets_dir: account_secrets_dir.clone(),
+        started: started.clone(),
     });
     let mut broker_state = BrokerState::new(pool.clone(), verifier, launcher)?;
     // G-ACCESS R-3 / R-4 / R-5: the device-grant resolver, authorize_rpc, the
@@ -522,6 +526,49 @@ pub async fn serve(boot: BrokerBoot) -> anyhow::Result<()> {
     // Daemon asks, gap 2: a child's held-hook decisions are chained here, by
     // the store's one writer (`access::audit::child`).
     crate::access::audit::child::spawn(state.children.clone(), access_t1.store.clone());
+    // The keys that are everybody's, before anybody's part can ask for them.
+    // Without a gateway nothing can be shared, and everything else works.
+    let vault = crate::server::operator::shared_key::SharedKeyVault::new(
+        root.clone(),
+        crate::server::operator::secrets_kek::KekOwner::Root,
+        pool.clone(),
+    );
+    let services = async {
+        use crate::access::services::gateway::{start, Upstream};
+        let vault = Arc::new(vault.for_services());
+        start(access_t1.store.clone(), vault, Upstream::github()?).await
+    };
+    let services = match services.await {
+        Ok(g) => Some(g),
+        Err(e) => {
+            tracing::error!("services: no gateway, so nobody can be given access: {e:#}");
+            None
+        }
+    };
+    let gateway = async {
+        use crate::access::ai_key::gateway::{start, Upstream};
+        let store = access_t1.store.clone();
+        start(store, Arc::new(vault), Upstream::new()?).await
+    };
+    let gateway = match gateway.await {
+        Ok(g) => Some(g),
+        Err(e) => {
+            tracing::error!("shared key: no gateway, so no key can be shared: {e:#}");
+            None
+        }
+    };
+    crate::server::spending_channel::spawn(state.children.clone(), access_t1.store.clone());
+    // The Access page and the log of keys set for everyone or for an account.
+    crate::server::access_part::spawn(
+        crate::server::access_part::Broker {
+            children: state.children.clone(),
+            http: state.http.clone(),
+            pool: pool.clone(),
+            account_secrets_dir: account_secrets_dir.clone(),
+            started,
+        },
+        access_t1.store.clone(),
+    );
     // G-ACCESS §4.5 / §7 (WP-76): the broker's handle on owner children
     // (share validation, the `invite` notification, member socket closes),
     // the membership expiry sweeper, and the invite-accept host (the §7.2
@@ -531,6 +578,13 @@ pub async fn serve(boot: BrokerBoot) -> anyhow::Result<()> {
         Arc::new(proxy::ShareChildCalls::new(&state)),
         Provisioner::new(root.clone(), uid_range, provisioning, Actor::Broker)
             .with_max_accounts(max_accounts),
+        state.children.clone(),
+        Arc::new(T1Reaper::new(&root, HelperCommand::current_exe()?)),
+        Places {
+            root: root.clone(),
+            given_keys: account_secrets_dir,
+            owners: Owners::Checked,
+        },
     );
     let mut extensions = BrokerExtensions::default();
     extensions.resolvers.push(installed.resolver.clone());
@@ -579,7 +633,9 @@ pub async fn serve(boot: BrokerBoot) -> anyhow::Result<()> {
         shutdown_tx.subscribe(),
     ));
 
-    // §7.3: a disabled principal's child is stopped. (OD-13 idle reap is
+    // §7.3: a disabled principal's child is stopped, unless it is the
+    // read-only one that shows an ended account's shared projects; that one
+    // goes when the account is back on. (OD-13 idle reap is
     // the child's own watcher, which counts PTYs; `running()` forgets the
     // children that exited.)
     {
@@ -588,15 +644,14 @@ pub async fn serve(boot: BrokerBoot) -> anyhow::Result<()> {
             let mut tick = tokio::time::interval(Duration::from_secs(15));
             loop {
                 tick.tick().await;
-                for id in state.children.running().await {
-                    let disabled = async {
+                for (id, read_only) in state.children.running_kinds().await {
+                    let fits = async {
                         let mut conn = state.pool.acquire().await?;
-                        accounts::by_id(&mut conn, id).await
+                        child_fits(&mut conn, id, read_only).await
                     }
-                    .await
-                    .map(|a| a.map_or(true, |a| a.is_disabled()));
-                    if matches!(disabled, Ok(true)) && state.children.stop(id).await {
-                        tracing::info!("stopped the child of disabled principal {id}");
+                    .await;
+                    if matches!(fits, Ok(false)) && state.children.stop(id).await {
+                        tracing::info!("stopped the child of principal {id}: its account changed");
                     }
                 }
             }
@@ -638,10 +693,31 @@ pub async fn serve(boot: BrokerBoot) -> anyhow::Result<()> {
 
     tracing::info!("t1 broker shutting down: stopping principal children");
     let _ = shutdown_tx.send(());
+    if let Some(gateway) = gateway {
+        gateway.stop().await;
+    }
+    if let Some(services) = services {
+        services.stop().await;
+    }
     state.children.stop_all().await;
     let _ = std::fs::remove_file(&meta_path);
     pool.close().await;
     Ok(())
+}
+
+/// Whether a running child is still the one its account should have: its own
+/// while it is on, the read-only one while its access has ended, none
+/// otherwise.
+async fn child_fits(
+    conn: &mut SqliteConnection,
+    id: crate::executor::PrincipalId,
+    read_only: bool,
+) -> Result<bool, sqlx::Error> {
+    Ok(match accounts::by_id(conn, id).await? {
+        None => false,
+        Some(a) if !a.is_disabled() => !read_only,
+        Some(a) => read_only && crate::access::people::is_ended(conn, &a).await?,
+    })
 }
 
 #[cfg(test)]

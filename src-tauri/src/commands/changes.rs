@@ -183,6 +183,17 @@ pub async fn changes_restore(
     changes::restore(&place(&app, &db, &root).await?, &copy).await
 }
 
+/// Not to be asked again about a revert that broke off.
+#[tauri::command]
+pub async fn changes_leave_interrupted(
+    app: AppHandle,
+    db: State<'_, Arc<PaDb>>,
+    root: String,
+    copy: String,
+) -> Result<Reply, String> {
+    changes::leave_interrupted(&place(&app, &db, &root).await?, &copy).await
+}
+
 #[tauri::command]
 pub async fn changes_start_tracking(
     app: AppHandle,

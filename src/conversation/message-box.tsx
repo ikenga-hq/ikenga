@@ -10,6 +10,7 @@ import {
 	useState,
 } from 'react';
 
+import { personOnly } from '@/lib/person-only';
 import { fsSearch } from '@/lib/tauri-cmd';
 import { AttachButton, AttachmentList, DropArea } from './attachments';
 import {
@@ -118,6 +119,8 @@ export interface MessageBoxProps {
 	/** Before the send button. */
 	stop?: ReactNode;
 	send: string;
+	/** Only a person may send: what is sent starts something that asks nothing. */
+	personOnly?: boolean;
 	/** The send button is the main one on screen. */
 	main: boolean;
 	/** Why it can't be sent now, or `null`. Writing always works. */
@@ -232,6 +235,7 @@ export function MessageBox(props: MessageBoxProps) {
 		}
 		if (e.key === 'Enter' && !e.shiftKey && plain && !touch) {
 			e.preventDefault();
+			if (props.personOnly && !e.nativeEvent.isTrusted) return;
 			submit();
 		} else if (e.key === 'Escape') {
 			const log = foot.current?.parentElement?.querySelector<HTMLElement>('[role="log"]');
@@ -324,6 +328,7 @@ export function MessageBox(props: MessageBoxProps) {
 							look={props.main ? 'main' : undefined}
 							off={why !== null || busy}
 							data-send=""
+							{...(props.personOnly ? personOnly : {})}
 							aria-describedby={showWhy ? `${id}w` : undefined}
 						>
 							{props.send}

@@ -183,6 +183,16 @@ pub fn may_serve(scope: &MountScope, target: &Path) -> bool {
 /// (missing directory, no root) are skipped, which can only shrink the set of
 /// project roots and so only tighten the bound.
 pub async fn project_roots(db: &crate::db::PaDb) -> Vec<PathBuf> {
+    named_project_roots(db)
+        .await
+        .into_iter()
+        .filter_map(|r| r.canonicalize().ok())
+        .filter(|r| r.is_dir())
+        .collect()
+}
+
+/// The folders of the active projects as they are written down, links not followed.
+pub async fn named_project_roots(db: &crate::db::PaDb) -> Vec<PathBuf> {
     let Ok(pool) = db.ensure_reader_pool().await else {
         return Vec::new();
     };
@@ -194,8 +204,7 @@ pub async fn project_roots(db: &crate::db::PaDb) -> Vec<PathBuf> {
     rows.into_iter()
         .filter_map(|(r,)| r)
         .filter(|r| !r.trim().is_empty())
-        .filter_map(|r| Path::new(&r).canonicalize().ok())
-        .filter(|r| r.is_dir())
+        .map(PathBuf::from)
         .collect()
 }
 

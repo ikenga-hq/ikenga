@@ -20,11 +20,14 @@ import {
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels';
 import { AlertCircle, Lock } from 'lucide-react';
 import { CodeEditor, type CodeEditorHandle } from '@ikenga/ui-lib';
-import { ErrorState, LoadingState } from '@/components/states';
 import { focusMarkerProps } from '@/lib/keymap/context-keys';
 import { useCommands } from '@/lib/keymap/dispatcher';
-import { CannotPreviewPlate } from '../chrome/cannot-preview-plate';
-import { isPreviewTooLarge } from '../lib/preview-cap';
+import { PanelButton } from '@/components/ui/panel-button';
+import { allowFetch } from '@/lib/tauri-cmd';
+import { FileProblem } from '../chrome/file-problem';
+import { Opening } from '../chrome/opening';
+import { problemOf } from '../lib/file-problem';
+import { BINARY } from './text-document';
 import { FileNotices } from './file-notices';
 import { EditorToolbar } from './editor-toolbar';
 import { type EditorLanguage, editorLanguageFor } from './language';
@@ -111,20 +114,21 @@ export function TextDocumentFrame({
 		jumpTo(line, col);
 	}, [line, col, editing, doc.load.kind, jumpTo]);
 
-	if (doc.load.kind === 'loading') {
-		return <LoadingState data-state="loading" fill heading="Loading…" />;
-	}
+	const [anyway, setAnyway] = useState<string | null>(null);
+
+	if (doc.load.kind === 'loading') return <Opening path={path} />;
 	if (doc.load.kind === 'error') {
-		if (isPreviewTooLarge(doc.load.message)) {
-			return <CannotPreviewPlate path={path} message={doc.load.message} />;
-		}
+		const problem = problemOf(doc.load.message);
+		const fetch = () => {
+			allowFetch(path);
+			doc.reload();
+		};
 		return (
-			<ErrorState
-				data-state="error"
-				fill
-				icon={AlertCircle}
-				heading="Couldn't read this file"
-				body={<span className="break-all">{doc.load.message}</span>}
+			<FileProblem
+				path={path}
+				problem={problem}
+				onRetry={doc.reload}
+				onOpen={problem.kind === 'online-only' ? fetch : undefined}
 			/>
 		);
 	}
@@ -179,19 +183,26 @@ export function TextDocumentFrame({
 				<div
 					role="alert"
 					data-state="editor-invalid"
-					className="flex items-start gap-2 border-b border-destructive/40 bg-destructive/10 px-4 py-1.5 text-[11px] text-destructive"
+					className="flex shrink-0 items-start gap-3 border-b border-destructive/40 bg-destructive/10 px-4 py-2.5 text-[13px]"
 				>
-					<AlertCircle className="mt-0.5 h-3 w-3 shrink-0" />
-					<span className="min-w-0 break-words">{doc.validation.message} Not saved.</span>
-					{doc.validation.line !== undefined && (
-						<button
-							type="button"
-							onClick={() => jumpTo(doc.validation?.line ?? 1, doc.validation?.col)}
-							className="shrink-0 rounded px-1.5 font-medium underline-offset-2 hover:underline"
-						>
-							Go to line {doc.validation.line}
-						</button>
-					)}
+					<AlertCircle aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+					<div className="flex min-w-0 flex-col items-start gap-1">
+						<p className="font-medium text-foreground [overflow-wrap:anywhere]">
+							Not saved: {doc.validation.message}
+						</p>
+						<p className="text-muted-foreground [overflow-wrap:anywhere]">
+							This file has to be valid {doc.validation.format}.
+							{doc.validation.detail && ` The check says: ${doc.validation.detail}`}
+						</p>
+						{doc.validation.line !== undefined && (
+							<PanelButton
+								kind="outline"
+								onClick={() => jumpTo(doc.validation?.line ?? 1, doc.validation?.col)}
+							>
+								Go to line {doc.validation.line}
+							</PanelButton>
+						)}
+					</div>
 				</div>
 			)}
 			{doc.saveState.kind === 'error' && (
@@ -206,7 +217,15 @@ export function TextDocumentFrame({
 			)}
 			{banner}
 			<div className="min-h-0 flex-1">
-				{!editing ? (
+				{!editing && doc.blocked === BINARY && anyway !== path ? (
+					<FileProblem
+						path={path}
+						problem={{ kind: 'not-text' }}
+						onOpen={() => setAnyway(path)}
+					/>
+				) : !editing && doc.viewText === '' ? (
+					<p className="p-4 text-[13px] text-muted-foreground">This file is empty.</p>
+				) : !editing ? (
 					renderView(doc.viewText)
 				) : renderPreview ? (
 					<PanelGroup direction="horizontal" className="h-full w-full">

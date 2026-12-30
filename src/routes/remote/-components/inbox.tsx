@@ -11,6 +11,7 @@
 
 import { useEffect, useState } from 'react';
 
+import { hasOwnAnswer, OwnAnswer } from '@/components/own-answer';
 import {
 	type AccessStatus,
 	accessRoutingGet,
@@ -19,12 +20,7 @@ import {
 } from '@/lib/access/client';
 import { D05_DANGER } from '@/shell/people/focus';
 
-import {
-	decideErrorCopy,
-	type InboxRow,
-	inboxCardReason,
-	needsRoutedDevice,
-} from './inbox-model';
+import { decideErrorCopy, type InboxRow, inboxCardReason, needsRoutedDevice } from './inbox-model';
 
 export function RemoteInbox({
 	rows,
@@ -130,6 +126,10 @@ export function InboxCard({
 			)}
 			{reason ? (
 				<p className="m-0 mt-2 text-[length:var(--text-micro)] text-[var(--fg-muted)]">{reason}</p>
+			) : hasOwnAnswer(row) ? (
+				<div className="mt-3">
+					<OwnAnswer touch row={row} onAnswered={onDecided} />
+				</div>
 			) : (
 				<div className="mt-3 flex flex-wrap gap-2">
 					<button

@@ -343,7 +343,7 @@ mod tests {
 
     fn place() -> (tempfile::TempDir, Place) {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = crate::test_paths::real(tmp.path());
         for d in ["work/src", "files/s"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
@@ -443,7 +443,6 @@ mod tests {
             "cat ../x",
             "cat ~/x",
             "cat .env",
-            "cat out/passwd",
             "ls /",
             "cat a.txt > b.txt",
             "cat < /etc/passwd",
@@ -502,6 +501,9 @@ mod tests {
         ] {
             assert!(!looks(no), "{no}");
         }
+        // `out` is a link, which only the Unix half of this test makes.
+        #[cfg(unix)]
+        assert!(!looks("cat out/passwd"));
         // Somewhere else, even a bare `ls` looks where it shouldn't.
         assert!(!only_looks("ls", "/etc", |p| place_ok(&place, p)));
     }

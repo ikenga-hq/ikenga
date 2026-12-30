@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react';
 
 import { findModel, MODEL_CATALOG } from '@/lib/model-catalog';
-import { sessionModels } from '@/lib/tauri-cmd';
+import { type AiAccount, sessionModels } from '@/lib/tauri-cmd';
 import { toStartError } from './start';
 
 const CLAUDE = MODEL_CATALOG.models.map((m) => m.id);
@@ -12,11 +12,11 @@ const CLAUDE = MODEL_CATALOG.models.map((m) => m.id);
 const KEEP_MS = 60_000;
 const asked = new Map<string, { at: number; models: Promise<string[]> }>();
 
-function ask(engine: string, cwd: string | null): Promise<string[]> {
-	const key = JSON.stringify([engine, cwd]);
+function ask(engine: string, cwd: string | null, account: AiAccount | null): Promise<string[]> {
+	const key = JSON.stringify([engine, cwd, account]);
 	const known = asked.get(key);
 	if (known && Date.now() - known.at < KEEP_MS) return known.models;
-	const models = sessionModels(engine, cwd);
+	const models = sessionModels(engine, cwd, account);
 	asked.set(key, { at: Date.now(), models });
 	models.catch(() => asked.delete(key));
 	return models;
@@ -28,21 +28,27 @@ export interface EngineModels {
 	note: string | null;
 }
 
-export function useEngineModels(engine: string, cwd: string | null, wanted: boolean): EngineModels {
+export function useEngineModels(
+	engine: string,
+	cwd: string | null,
+	/** What it runs on, where that is known: each can offer others. */
+	account: AiAccount | null,
+	wanted: boolean
+): EngineModels {
 	const claude = engine === 'claude-code';
-	const key = `${engine}\n${cwd ?? ''}`;
+	const key = `${engine}\n${cwd ?? ''}\n${account ?? ''}`;
 	const [got, setGot] = useState<(EngineModels & { key: string }) | null>(null);
 	useEffect(() => {
 		if (claude || !wanted) return;
 		let here = true;
-		ask(engine, cwd).then(
+		ask(engine, cwd, account).then(
 			(models) => here && setGot({ key, models, note: null }),
 			(e) => here && setGot({ key, models: [], note: toStartError(e).message })
 		);
 		return () => {
 			here = false;
 		};
-	}, [claude, wanted, engine, cwd, key]);
+	}, [claude, wanted, engine, cwd, account, key]);
 	if (claude) return { models: CLAUDE, note: null };
 	return got?.key === key ? got : { models: [], note: wanted ? 'Asking for its models…' : null };
 }

@@ -8,8 +8,7 @@
 // scope_kind is a free-text TEXT column (no CHECK constraint in migration
 // 0020) — no new migration was needed to cover the ADR-017 scope kinds.
 //
-// The view is additive: it lives alongside the per-pkg violations section in
-// TabPermissions (pkg-loupe.tsx) but surfaces the cross-pkg picture.
+// It shows the picture across all of them.
 
 import { Ban, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';

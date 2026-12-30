@@ -14,7 +14,9 @@ Code references are to `main` at `1ac6b629` (v0.32.3). **Verified** means checke
 
 **Next:** OpenCode, then Codex, then moving a session between the conversation and a terminal, then attachments.
 
-**Not in this spec:** native mobile apps, voice, a phone layout for the full workspace, a git worktree per session, one view across several servers, and switching engine inside a session. A session keeps the engine it started with.
+**Not in this spec:** native mobile apps, voice, a phone layout for the full workspace, a git worktree per session, and one view across several servers.
+
+**Added 2026-12-29:** going on with another engine inside a session (§5.6). Until then a session kept the engine it started with.
 
 ## 2. What exists today
 
@@ -32,10 +34,11 @@ Code references are to `main` at `1ac6b629` (v0.32.3). **Verified** means checke
 
 ## 3. Terms
 
-- **Session:** one engine conversation in one project. Its id is the `chi_cache.run_id`.
+- **Session:** one conversation in one project. One engine has it at a time (§5.6). Its id is the `chi_cache.run_id`.
 - **Live session:** a session whose engine process the server keeps ready between turns.
 - **Turn:** one prompt and everything the engine does until it stops.
 - **Driver:** the code that speaks one engine's protocol.
+- **Handover:** what an engine is told of a conversation that others had before it (§5.6).
 - **Controller:** whichever of the conversation or the terminal may send input.
 
 ## 4. Architecture
@@ -108,6 +111,8 @@ The view (§9) is `src/conversation/`: one renderer for the desktop pane and the
 `bun run scripts/server/verify-sessions.ts` runs the real server and the real `claude`, or `opencode` or `codex` when it is named, against the scripted model: a reply, an approval, a denial, a question, an interrupt, a model change, a turn that finishes with nobody attached, a killed server and a clean stop; and an attachment read without asking, a picture, a file a command made, and a deleted conversation. For OpenCode and Codex it adds what §5.2 and §5.3 promise about permissions. Both scripts move a conversation to a real terminal and back (§8, `session-terminal.ts`), watching the processes all the while. `scripts/server/verify-sessions-desktop.ts` does the same for the desktop app in a virtual display, on Linux: its channel, approvals, attachments, a reloaded page, quitting and a crash.
 
 The terminal hand-off (§8) is `session_host/terminal.rs` and `session.rs`, `src/conversation/terminal.tsx` and `src/shell/conversations/`.
+
+Going on with another engine (§5.6) is `switch_engine` in `session_host/session.rs` and `session_host/handover.rs`; in the view, `src/conversation/switch-engine.tsx` and `engines.ts`.
 
 Files (§6.6) are in `session_host/files.rs`, `server/session_files.rs` and `src/conversation/session-files.ts`.
 
@@ -282,10 +287,63 @@ Added 2026-12-23 at the owner's request; until then bypass was never offered her
 - With Claude these are still asked, as in its own bypass: what the person's rules say to ask about, a plan to approve, its questions, and a removal that Claude lets only a person allow. The request says which it is. OpenCode and Codex don't, so there only their questions are left.
 - In a terminal (§8) Claude gets its own bypass, except as root, where it asks.
 
-**Who may turn it on.** `approve`, and not from a linked device: the desktop app, or somebody signed in on the server (`Surroundings::may_skip_everything`, `can.skip_everything`). Whoever finds a phone must not be able to switch off what protects from that. A phone that is signed in with the password, not linked, counts as signed in. Turning it off needs only `approve`.
+**Who may turn it on.** In one conversation: `approve`, and not from a linked device: the desktop app, or somebody signed in on the server (`Surroundings::may_skip_everything`, `can.skip_everything`). Whoever finds a phone must not be able to switch off what protects from that. A phone that is signed in with the password, not linked, counts as signed in. Turning it off needs only `approve`.
 
 - The view asks before it turns it on, says so above the message box for as long as it lasts, and has the way back there. The buttons are `personOnly`: an agent can't press them over the bridge.
-- **It ends with the process.** After a restart the conversation asks first and says so (`asks_again`). The mode in `chi_cache` can be written by `db_exec`, so it is never taken from there.
+- **It can be the usual** (§5.5), for conversations that a person starts at the computer.
+- **It ends when another engine takes over** (§5.6), and with the process. After a restart the conversation asks first and says so (`asks_again`). The mode in `chi_cache` can be written by `db_exec`, so it is never taken from there.
+
+### 5.5 How a new one starts: the settings
+
+Added 2026-12-29 at the owner's request. Settings › Engines, "How Claude Code starts" (`engines.claude*`). They are the person's own: a project's file has no say, and a share isn't told. They count from the next start.
+
+| Setting | For | Goes in as |
+|---|---|---|
+| `claudeModel` | conversations and Claude terminals where none is chosen | `--model`. An alias becomes the model it stands for when the conversation is made, which it then keeps. A past session resumed in a terminal keeps its own |
+| `claudeEffort` | the same | `--effort`, read at each start |
+| `claudeConversationMode` | the New conversation screen | the mode it is opened with, by Claude's own names (`acceptEdits` is our `auto`, `auto` our `autoReview`) |
+| `claudeTerminalsAsk`, `claudeTerminalMode` | Claude terminals | `--dangerously-skip-permissions`, or `--permission-mode` if one is set |
+
+**The mode is offered, not applied by the server.** `session_create` without a `mode` asks first, whatever is set. So what a program, an agent or the Companion starts asks first, and a person sees the mode before they start one.
+
+**Skip all permissions as the usual** takes the confirmation of each conversation away, which §5.4 had. What is left in its place:
+
+- Saving it asks once, in full, and only a person can press it. The server refuses it from a linked device, as it does in one conversation.
+- The New conversation screen says so above the message box, with the way back beside it. Start, and Enter, are then a person's.
+- On a linked device, or without `approve`, the screen asks first and says that the setting isn't used.
+- It still ends with the process: after a restart an open conversation asks first.
+
+### 5.6 Going on with another engine
+
+Added 2026-12-29. Inside OpenCode a model of another provider was always one `set_model` away. This is for the rest: from Claude to Codex and back, say.
+
+**No engine can read another's record of a conversation, so the new one is told.** The session's own log is what both sides share, and `handover.rs` writes from it:
+
+- What people and engines said, word for word, answers to questions included.
+- Each step as one line: what it was, and whether it failed or was refused. Attachments by name and path.
+- Not the reasoning, and not what commands printed. That is long and often stale, and the files are there to be read again. The text says so.
+- At most 96 KB, about 25,000 tokens, and 24 KB of any one message. The first message always goes along; then the newest that fit. How many were left out is said in the conversation.
+
+It goes in front of the person's next message, never by itself: a switch starts nothing and costs nothing. A command for the engine (`/compact`) has to stand first, so then it waits for the message after. The log keeps only what the person wrote, with `told` on that message. The handover counts as delivered once the engine answers. If it never does, it goes along again.
+
+**The engine that is left keeps its own record**, and Ikenga keeps its id, up to where it knows the conversation, and its running cost. Asked again, it resumes that record and is told only what it missed. Claude's record is not listed as a session of its own meanwhile, neither under Past sessions nor in the list of Claude's sessions, unless somebody goes on with it outside Ikenga.
+
+**When.** Between turns. Not during one (`busy`), in a terminal, or in the archive. The engine's process ends first, so there are never two. Waiting messages stay and go to the new engine.
+
+**The mode never gets looser.** Ask first, Accept edits and Plan only mean the same with every engine, because Ikenga enforces them, and go along. Auto and Skip all permissions don't: the conversation asks first again, and says so.
+
+**Cost.** Each engine counts its own. `cost_usd` is the turn's, `cost_total_usd` the conversation's, whoever answered, and `cost_engine_usd` the engine's own where that differs.
+
+**Monthly limits.** The meter follows the engine's own total, so a switch counts nothing twice and drops nothing, and all of it is the same person's and agent's. At a limit no engine starts a turn, so a switch is no way around it. An engine that takes a budget (`Driver::has_budget`, today only Claude) is also told what is left, and a share is set aside for it. For any other one the host only looks whether the limit is reached (`Say::Reserve`, `look_only`), so a turn of its can end past it. Who pays is asked again after a switch: Claude and Codex say so themselves, and a plan of one's own is in no limit. Anything unclear counts as charged. When a turn's cost isn't known and a limit is set, the conversation says so once for each engine (`cost_not_counted`).
+
+**Who.** `dispatch`, like a prompt and a change of model. The view says which company gets the conversation, and what of it, before it goes to one that hasn't had it. That is the company the model's name stands for: an engine's own settings can send it elsewhere, so it says "normally".
+
+**Opening a terminal** (§8) needs an engine that is up to date, as its own screen can't be told anything: after a switch, one message has to go first (`nothing_to_resume`).
+
+**Limits**
+
+- What an engine learned from long output isn't passed on. It has to look again.
+- Whether somebody has the conversation open elsewhere (§8) is looked up for the engine that has it now, not for those that were left.
 
 ## 6. Protocol
 
@@ -302,6 +360,7 @@ The path stays `/ws/chat/:id`. The current messages are replaced outright, becau
 | `cancel` | | `dispatch` |
 | `answer_question` | `request_id`, `answers` | `dispatch` |
 | `set_model` | `model` | `dispatch` |
+| `switch_engine` | `engine`, `model?` (without: its default; for Claude the model it had in this conversation, else the usual one, §5.5) | `dispatch` |
 | `set_mode` | `mode` | `approve` |
 
 `client_id` makes a retry safe: a phone that reconnects and resends gets the first result, not a second turn.
@@ -319,7 +378,7 @@ The path stays `/ws/chat/:id`. The current messages are replaced outright, becau
 | `hello` | Session, state, capabilities, `epoch`, first and last sequence number |
 | `event` | `seq`, time and one event |
 | `reset` | The epoch changed or the requested events are gone; clear and replay |
-| `state` | New state, and who is the `controller`: `conversation` or `terminal`. While it is a terminal, `terminal` says which one, since when and opened by whom; a share isn't told that |
+| `state` | New state, what the engine that has it now can do (`capabilities`), and who is the `controller`: `conversation` or `terminal`. While it is a terminal, `terminal` says which one, since when and opened by whom; a share isn't told that |
 | `queued` | The current prompt queue and why it is held, if it is, each time either may have changed |
 | `ack` / `error` | Reply to one client message, with a stable code |
 
@@ -329,10 +388,11 @@ Field names are snake_case. `hello` also says what this device may do (`can`). A
 
 Content uses ACP `SessionUpdate` shapes, already the project's cross-engine format: message text, reasoning, tool calls and their updates, plans, commands and usage. Ikenga adds:
 
-- `turn_started`, `turn_ended` (reason, duration, cost if known)
+- `turn_started` (`mode`: the permission mode it started in; `engine`), `turn_ended` (reason, duration, cost if known: §5.6)
 - `prompt_queued`, `prompt_unqueued` (with why)
-- `user_message` (text and attachments, with `client_id` and which device sent it)
-- `ask_opened`, `ask_resolved` (the notification id, never a second copy of the ask; and who answered, by device name)
+- `user_message` (text and attachments, with `client_id` and which device sent it; `told` when a handover went with it)
+- `engine_changed` (`previous` and the new `engine`, `name` and `model`; `carried`: how many messages the next one will hand over, and how many don't fit; a sentence). The log also has `kept`, what another process could resume the engine left behind with. No device is sent that
+- `ask_opened`, `ask_resolved` (the notification id, never a second copy of the ask; and who answered, by device name; `by.owner` is false when it was somebody the project is shared with). Logs from before 0.44 have neither `mode` nor `owner`
 - `question_opened`, `question_resolved`
 - `file` (§6.6)
 - `terminal_opened`, `terminal_closed` (§8; a sentence, who did it, and `reason`: `exited`, `ended` from here, or `lost` when Ikenga stopped)
@@ -340,6 +400,8 @@ Content uses ACP `SessionUpdate` shapes, already the project's cross-engine form
 - `unsupported` (something the engine sent that the host doesn't know)
 
 An unknown event shows as a collapsed "unsupported event" row. It is never dropped silently.
+
+**Replay** reads the same log (`conversation_replay_page`, `_step`, `_after`, `_search`; `claude_sessions/replay/conversation.rs`): steps, one step in full, and finding a word. It opens the file itself and only to read, so it never repairs or creates a log. It is the owner's alone, although a share may read the conversation, and works whatever `workspace.conversations` says. What another agent did is told apart by `parentToolUseId`, which is the call that began it. `_after` gives what an edit made of a file, as far as the log has it: all of a new one, else the part that changed.
 
 ### 6.4 Catching up
 
@@ -475,7 +537,7 @@ One renderer, used by the desktop pane and the phone, in `src/conversation/`. It
 
 ### 9.2 Composer
 
-- Send, stop, model and mode. The engine is chosen when the session starts and is then shown as a label.
+- Send, stop, model and mode. The engine is a label; the menu beside it has its models, and the other engines with theirs (§5.6).
 - While a turn runs, sending adds to a visible queue whose items can be removed.
 - Drafts are kept per session on the device.
 - `/` lists the engine's commands when the driver reports them; `@` finds project files.
@@ -564,6 +626,8 @@ Steps 2 and 3 ship behind a setting until step 3 is done.
 - The idle timeout never fires during a turn or an open ask.
 - A 10,000-event session opens on a phone without freezing.
 - Recorded Claude partial messages never produce doubled text.
+- After a switch the new engine gets the earlier conversation once, and one that is asked again gets only what it missed, also after a restart.
+- A switch never leaves a looser mode than before.
 - A search in a share, or in another account, answers about a conversation it may not see exactly as about one that doesn't exist.
 
 ## 12. Decisions

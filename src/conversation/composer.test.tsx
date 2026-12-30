@@ -8,6 +8,7 @@ vi.mock('./session-files', () => ({
 vi.mock('@/lib/tauri-cmd', async (original) => ({
 	...(await original<typeof import('@/lib/tauri-cmd')>()),
 	fsSearch: vi.fn(),
+	detectAgents: vi.fn(async () => []),
 }));
 
 import { fsSearch } from '@/lib/tauri-cmd';
@@ -18,6 +19,7 @@ import { clearDraft, getDraft, mentionInDraft } from './drafts';
 import type { SessionFile } from './files';
 import { rankFiles } from './message-box';
 import { removeAttachment, uploadAttachment } from './session-files';
+import { ShowSpending } from './spending';
 
 const upload = vi.mocked(uploadAttachment);
 const row = (over: Partial<SessionRow> = {}): SessionRow => ({
@@ -42,6 +44,7 @@ const actions = () =>
 		releaseQueue: vi.fn(),
 		stop: vi.fn(),
 		setModel: vi.fn(),
+		switchEngine: vi.fn(),
 		setMode: vi.fn(),
 		archive: vi.fn(async () => {}),
 	}) as unknown as SessionActions;
@@ -243,6 +246,16 @@ describe('who can write', () => {
 		again({ ...v, capabilities: { ...v.capabilities!, set_model: false, modes: [] } });
 		await waitFor(() => expect(screen.queryByRole('button', { name: /Model/ })).toBeNull());
 	});
+
+	it('offers another engine between turns, and says so while one runs', async () => {
+		const v = view({ state: 'running' });
+		const again = show(v);
+		fireEvent.keyDown(button(/Model Sonnet/), { key: 'Enter' });
+		const codex = await screen.findByRole('menuitem', { name: /Codex/ });
+		expect(codex.textContent).toContain('Once Claude has finished, or when you stop it.');
+		again(view());
+		await waitFor(() => expect(codex.textContent).toContain('Not installed'));
+	});
 });
 
 describe('skipping all permissions', () => {
@@ -304,6 +317,26 @@ describe('the queue', () => {
 		expect(screen.getByText('Held because you stopped')).toBeTruthy();
 		fireEvent.click(button('Send now'));
 		expect(v.actions.releaseQueue).toHaveBeenCalled();
+	});
+	it('says that a limit holds it, and leads to Spending', () => {
+		const seeSpending = vi.fn();
+		const refused = { code: 'spending_limit', message: 'This agent reached its limit.' };
+		const v = view({ queue, held: 'spending_limit', refused });
+		render(
+			<ShowSpending value={seeSpending}>
+				<Composer view={v} touch={false} />
+			</ShowSpending>
+		);
+		expect(screen.getByText('Held by a spending limit')).toBeTruthy();
+		expect(screen.getByRole('alert').textContent).toContain('This agent reached its limit.');
+		fireEvent.click(button('See spending'));
+		expect(seeSpending).toHaveBeenCalledTimes(1);
+	});
+	it('says only the words where there is no Spending page', () => {
+		const refused = { code: 'spending_limit', message: 'This agent reached its limit.' };
+		show(view({ refused }));
+		expect(screen.getByText('This agent reached its limit.')).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'See spending' })).toBeNull();
 	});
 	it('names the files a message carries', () => {
 		const attachments = ['a.png', 'b.pdf'].map((name) => ({ id: name, name, mime: '', size: 1 }));

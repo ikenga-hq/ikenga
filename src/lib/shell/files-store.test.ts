@@ -33,7 +33,6 @@ beforeEach(() => {
 		scrollTop: 0,
 		showHidden: false,
 		showIgnored: false,
-		queries: {},
 		expandedRoot: null,
 		hydrated: false,
 	});

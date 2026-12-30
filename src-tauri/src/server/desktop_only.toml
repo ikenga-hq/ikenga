@@ -417,14 +417,6 @@ reason = "macOS dock-tile badge control (module doc); explicit dock/OS-shell int
 tag = "desktop-only-forever"
 reason = "manager.open_file calls open_path (settings/mod.rs:1026), which spawns explorer.exe/`open`/xdg-open — native open-in-OS-app."
 
-[spike_grant_fs_read]
-tag = "desktop-only-forever"
-reason = "Debug ACL spike granting a Tauri dynamic capability scoped to window 'main' (window-specific mechanism)."
-
-[spike_setup_test_file]
-tag = "desktop-only-forever"
-reason = "Helper solely for the spike_grant_fs_read debug harness (module doc: 'Spike'); no independent value."
-
 [viewer_port]
 tag = "WP-19"
 reason = "The daemon runs no separate viewer server: viewer routes are served directly on the daemon's main HTTP server at /__viewer/<token>/..., so there is no second port to report. Browser sessions never call viewer_port (the pane builds a same-origin URL from the viewer_serve result)."

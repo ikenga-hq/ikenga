@@ -83,7 +83,7 @@ describe('an update that asks for more', () => {
 				onReject={vi.fn()}
 			/>
 		);
-		expect(screen.getByText('Run a program on this computer')).toBeTruthy();
+		expect(screen.getByText('Run a program, with access to your files')).toBeTruthy();
 		fireEvent.click(screen.getByTestId('trust-review-approve-com.x.git'));
 		await waitFor(() => expect(onApprove).toHaveBeenCalledTimes(1));
 		expect(onApprove).toHaveBeenCalledWith('com.x.git');

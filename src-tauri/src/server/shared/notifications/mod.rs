@@ -64,6 +64,8 @@ pub mod ops;
 pub mod routing;
 /// The Chi `run_finished` / `run_failed` builder (WP-40; ungated by WP-P10).
 pub mod run;
+/// Claude's own prompt in a terminal: its row, and when it is over.
+pub mod terminal_prompt;
 /// The `fix.wsl_network` builder and report (WP-2; ungated by WP-7, D-21).
 pub mod wsl;
 

@@ -556,6 +556,19 @@ impl Registry {
         Ok(true)
     }
 
+    /// Cancel every request `beginner` has open, one being decided included.
+    pub fn cancel_all(&self, beginner: &str) {
+        let mut inner = self.lock();
+        for s in inner
+            .sessions
+            .values_mut()
+            .filter(|s| s.beginner == beginner && !s.state.is_final())
+        {
+            s.acknowledged = true;
+            s.finish(State::Cancelled);
+        }
+    }
+
     /// `access_pair_pending` (§3.6): the beginner's requests awaiting the
     /// host, and burned codes the host hasn't acknowledged (§3.7).
     pub fn pending(&self, beginner: &str) -> Vec<Value> {

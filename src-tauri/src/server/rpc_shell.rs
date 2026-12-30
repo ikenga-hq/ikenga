@@ -365,6 +365,11 @@ impl PathGuard {
         }
     }
 
+    /// Whether this guards what a share member may reach, not the Owner.
+    pub(crate) fn is_share(&self) -> bool {
+        self.narrow.is_some()
+    }
+
     /// Errors, naming the flag, when the production allowlist was never
     /// installed (the daemon was started without `--data-dir`). Arms whose
     /// desktop contract folds a refusal into an answer (`fs_kind`'s
@@ -422,6 +427,8 @@ impl PathGuard {
 
     fn resolve_inner(&self, input: &str, access: Access) -> Result<PathBuf, String> {
         let abs = self.expand(input)?;
+        // By itself, so that nothing below looks there once more to say why.
+        crate::path_allow::stays(&abs).map_err(|e| e.to_string())?;
         let canonical = match crate::path_allow::canonical_for_check(&abs) {
             Ok(c) => c,
             // A missing parent. Inside the daemon's own state that must read
@@ -438,6 +445,61 @@ impl PathGuard {
         self.check_spelling(&abs, access)?;
         self.check_as(&canonical, access)?;
         Ok(canonical)
+    }
+
+    /// [`Self::resolve`] for what renames, moves or deletes: a link is the link itself
+    /// ([`crate::path_allow::link_at`]), and `None` is no link, which is resolved as
+    /// ever.
+    ///
+    /// Every check is made that a resolved path gets, on the folder the link is in and
+    /// on its own name. Where it leads is not looked at, and neither the answer nor
+    /// its text tells: someone the project is shared with may delete a link in it, and
+    /// not learn what is outside.
+    ///
+    /// `folders`: more that must stay reachable than the allowlist and the daemon's own.
+    pub(crate) fn resolve_link(
+        &self,
+        input: &str,
+        folders: &[PathBuf],
+    ) -> Result<Option<PathBuf>, String> {
+        let r = self.resolve_link_inner(input, folders);
+        self.quiet(input, r)
+    }
+
+    fn resolve_link_inner(
+        &self,
+        input: &str,
+        folders: &[PathBuf],
+    ) -> Result<Option<PathBuf>, String> {
+        use crate::path_allow::{is_on_the_way, link_at, REACHED_THROUGH};
+        let abs = self.expand(input)?;
+        let Some(link) = link_at(&abs).map_err(|e| e.to_string())? else {
+            return Ok(None);
+        };
+        let parent = link.parent().ok_or("a link is in a folder")?;
+        // Of a share of one file nothing is renamed or deleted, and its file is the one
+        // that the link leads to: the folder isn't shared, and refuses here.
+        self.check_as(parent, Access::Any)?;
+        self.check_spelling(&abs, Access::Any)?;
+        self.check_spelling(&link, Access::Any)?;
+        if let Some(reason) = self.reserved.snapshot().link_reason(&link) {
+            return Err(format!("{reason}: {}", link.display()));
+        }
+        // As ever, the Owner has nothing to do with a link into the daemon's own state. A
+        // member isn't told that it is one.
+        if self.narrow.is_none() && crate::path_allow::stays(&link).is_ok() {
+            if let Ok(end) = link.canonicalize() {
+                self.check_reserved(&end)?;
+            }
+        }
+        let listed = self.allowlist_roots().map_or_else(Vec::new, |r| r.named());
+        if [&listed, &self.reserved.named(), folders]
+            .iter()
+            .any(|f| is_on_the_way(&link, f))
+        {
+            return Err(REACHED_THROUGH.to_string());
+        }
+        Ok(Some(link))
     }
 
     /// [`Self::resolve`] for the served `fs_exists` / `fs_read` / `fs_write`
@@ -468,6 +530,7 @@ impl PathGuard {
         }
         let abs = self.expand(input).map_err(|e| format!("expand path: {e}"))?;
         self.check_spelling(&abs, access)?;
+        crate::path_allow::stays(&abs).map_err(|e| e.to_string())?;
         if let Ok(canonical) = crate::path_allow::canonical_for_check(&abs) {
             self.check_as(&canonical, access)?;
             return Ok(canonical);
@@ -532,6 +595,7 @@ impl PathGuard {
             return Err(format!("path may not contain `..`: {}", path.display()));
         }
         self.check_spelling(path, access)?;
+        crate::path_allow::stays(path).map_err(|e| e.to_string())?;
         // `symlink_metadata`, not `exists`: a dangling symlink is present, and
         // must fail to canonicalize below rather than be skipped as missing
         // (its name would otherwise be re-attached uncanonicalized).
@@ -1989,7 +2053,7 @@ mod tests {
         let r = &d.router;
         let inside = d.allowed.join("p");
         std::fs::create_dir_all(&inside).unwrap();
-        let escape = format!("{}/../outside", d.allowed.display());
+        let escape = format!("{}/../outside", crate::test_paths::typed(&d.allowed));
         for bad in [
             d.outside.to_string_lossy().into_owned(),
             "/".to_string(),
@@ -2167,7 +2231,7 @@ mod tests {
             .await
             .unwrap();
 
-        let dotdot = format!("{}/../../outside", proj.display());
+        let dotdot = format!("{}/../../outside", crate::test_paths::typed(&proj));
         for (cmd, extra) in [
             ("project_inventory", json!({})),
             ("project_skills_list", json!({ "includeUserGlobal": false })),
@@ -2175,7 +2239,10 @@ mod tests {
             ("project_artifacts_scan", json!({})),
         ] {
             for (bad, want) in [
-                ("/".to_string(), "not the root of an active project"),
+                (
+                    if cfg!(windows) { "C:\\" } else { "/" }.to_string(),
+                    "not the root of an active project",
+                ),
                 (
                     d.allowed.to_string_lossy().into_owned(),
                     "not the root of an active project",
@@ -2367,7 +2434,7 @@ mod tests {
         .await;
         assert!(e.contains("outside allowlist"), "{e}");
         assert!(!d.outside.join(".claude").exists());
-        let escape = format!("{}/../outside", d.allowed.display());
+        let escape = format!("{}/../outside", crate::test_paths::typed(&d.allowed));
         let e = err(r, "project_scaffold_claude", json!({ "rootPath": escape })).await;
         assert!(e.contains("outside allowlist"), "{e}");
         let e = err(

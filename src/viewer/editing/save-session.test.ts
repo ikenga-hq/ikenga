@@ -56,9 +56,9 @@ describe('saving a draft whose tab is out of view', () => {
 	});
 
 	it('writes nothing its editor would refuse', async () => {
-		offerSave(key, async () => ({ ok: false, message: 'Invalid JSON' }), async () => null)();
+		offerSave(key, async () => ({ ok: false, format: 'JSON', message: 'line 2 needs a comma' }), async () => null)();
 		stashed('{', '{}');
-		await expect(saveSession(key)).resolves.toBe('Invalid JSON');
+		await expect(saveSession(key)).resolves.toBe('Line 2 needs a comma.');
 		expect(mocks.read).not.toHaveBeenCalled();
 	});
 });

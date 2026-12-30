@@ -1938,6 +1938,8 @@ async fn runner_conf_is_private_and_removed_when_the_run_ends() {
 /// and the value went into codex's `--cd` argv and the runner's conf file,
 /// handing a Dispatch-only caller what needs Secrets. `$HOME` / `$PATH`
 /// stand in for the secret (same mechanism, no process-env mutation).
+// The daemon runs on Unix (on Windows in WSL), and `$HOME` is its variable.
+#[cfg(unix)]
 #[tokio::test]
 async fn the_daemon_expands_only_tilde_in_a_run_cwd() {
     let home = std::env::var("HOME").expect("HOME is set");
@@ -2836,4 +2838,240 @@ async fn a_run_that_asks_for_permission_says_so() {
         .await
         .unwrap();
     assert!(wait_for(|| async { row_status(&env.db, &run_id).await == "cancelled" }).await);
+}
+
+/// A run that a spending limit is in the way of never was; one with something
+/// left is told how much, and can't be handed to a runner that can't be.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_headless_run_keeps_to_the_spending_limit() {
+    use crate::access::spending::tests::{connected, owner, person_limit};
+    use crate::server::shared::spending::{self, Agent, Amount, Billing, Cost};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let env = stub_env(&tmp.path().canonicalize().unwrap());
+    let (store, spending) = connected(None).await;
+    spending.now_paid_by("claude-code", Billing::Key);
+    spending.now_paid_by("codex", Billing::Key);
+    let start_with = |engine: &str, persistent: bool| {
+        let mut o = opts(engine, "hello", None);
+        o.persistent = persistent;
+        let run = spawn_run(&env, &NoInProcessEngines, o, "cli");
+        let seat = Agent {
+            id: "seat-1".into(),
+            name: "Mia".into(),
+        };
+        spending::IN_TEST.scope(spending.clone(), spending::for_seat(seat, run))
+    };
+
+    spending.record(Cost {
+        run: "earlier".into(),
+        session: "earlier".into(),
+        agent: None,
+        engine: "claude-code".into(),
+        provider: "anthropic".into(),
+        billing: Billing::Key,
+        at: chrono::Utc::now().timestamp_millis(),
+        seq: 0,
+        amount: Amount::Total {
+            meter: "claude-code:earlier".into(),
+            usd: 1.0,
+            before: Some(0.0),
+        },
+    });
+    let start = |persistent: bool| start_with("claude-code", persistent);
+    person_limit(&store, 1.0).await;
+    // Another engine is no way around it.
+    for engine in ["claude-code", "codex", "opencode"] {
+        let refused = start_with(engine, false).await.err().unwrap();
+        assert!(
+            refused.starts_with("spending_limit: "),
+            "{engine}: {refused}"
+        );
+    }
+    let pool = env.db.ensure_pool().await.unwrap();
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chi_cache")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+
+    person_limit(&store, 2.0).await;
+    let run = start(true).await.unwrap();
+    assert_eq!(run.error.as_deref(), Some(spent::LIMIT_NOT_DETACHABLE_WARNING));
+    assert!(wait_for(|| async { row_status(&env.db, &run.run_id).await == "done" }).await);
+    let out = tokio::fs::read_to_string(env.run_output_path(&run.run_id))
+        .await
+        .unwrap();
+    assert!(out.contains("--max-budget-usd 0.9000"), "{out}");
+    // This Claude doesn't say what it cost.
+    let seen = wait_for(|| async {
+        let o = owner(&store, "spending_overview", serde_json::json!({})).await;
+        o["agents"][0]["name"] == "Mia" && o["agents"][0]["unpriced_runs"] == 1
+    })
+    .await;
+    assert!(seen);
+    assert!(wait_for(|| async { !spending.holds_shares() }).await);
+}
+
+/// On the shared key a run goes through the server, which counts it: not what
+/// Claude says it cost, and with no amount to keep to.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_headless_run_on_the_shared_key_goes_through_the_server() {
+    use crate::access::ai_key::tests::Server;
+    use crate::server::shared::ai_account::{began_with, Account};
+    use crate::server::shared::ai_provider::Provider::Anthropic;
+    use crate::server::shared::spending;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let claude = root.join("claude");
+    let script = r#"#!/bin/sh
+printf '%s %s %s\n' "$ANTHROPIC_BASE_URL" "$ANTHROPIC_AUTH_TOKEN" "$*" >> "$(dirname "$0")/starts"
+cat > /dev/null
+echo '{"type":"system","subtype":"init","session_id":"sess-1"}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","total_cost_usd":7.5}'
+"#;
+    std::fs::write(&claude, script).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut env = stub_env(&root);
+    env.resolver = Arc::new(StubResolver(claude));
+
+    let server = Server::new().await;
+    server.share_with_everyone().await;
+    let part = server.bos_part();
+    let starts = || {
+        let all = std::fs::read_to_string(root.join("starts")).unwrap_or_default();
+        // It is also asked who is signed in.
+        let runs = all.lines().filter(|l| l.contains(" --print "));
+        runs.map(str::to_string).collect::<Vec<_>>()
+    };
+    let start = |persistent: bool| {
+        let mut o = opts("claude-code", "hello", None);
+        o.persistent = persistent;
+        let run = spawn_run(&env, &NoInProcessEngines, o, "cli");
+        spending::IN_TEST.scope(part.clone(), run)
+    };
+    let done = |id: String| {
+        let db = env.db.clone();
+        async move { assert!(wait_for(|| async { row_status(&db, &id).await == "done" }).await) }
+    };
+
+    let run = start(true).await.unwrap();
+    let warning = run.error.as_deref();
+    assert_eq!(warning, Some(spent::SHARED_KEY_NOT_DETACHABLE_WARNING));
+    done(run.run_id.clone()).await;
+    assert!(starts()[0].starts_with("http://127.0.0.1:"), "{:?}", starts());
+    assert!(!starts()[0].contains("--max-budget-usd"));
+    assert_eq!(began_with(&env.db, Anthropic, "sess-1").await, Ok(Some(Account::Shared)));
+    assert!(wait_for(|| async { !part.holds_shares() }).await);
+    assert_eq!(server.spent().await, 0.0, "Claude's own word isn't counted");
+    // The pass ends with the run.
+    let first = starts()[0].clone();
+    let mut words = first.split(' ');
+    let (url, pass) = (words.next().unwrap(), words.next().unwrap());
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let over = wait_for(|| async {
+        let asked = client.get(format!("{url}/v1/models")).bearer_auth(pass);
+        asked.send().await.unwrap().status() == 403
+    });
+    assert!(over.await);
+
+    // It goes on with the same account, whatever the default is by then.
+    server.default_of_bo("own").await;
+    let resume = || {
+        let id = run.run_id.clone();
+        let resumed = resume_run(&env, &NoInProcessEngines, id, "more".into());
+        spending::IN_TEST.scope(part.clone(), resumed)
+    };
+    resume().await.unwrap();
+    done(run.run_id.clone()).await;
+    assert!(starts()[1].starts_with("http://127.0.0.1:"));
+    let own = start(false).await.unwrap();
+    done(own.run_id).await;
+    assert!(!starts()[2].contains("ikr_"), "nothing of the server's");
+
+    server.owner("ai_key_stop", serde_json::json!({})).await;
+    let e = resume().await.err().unwrap();
+    assert!(e.starts_with("shared_key: No Claude key is shared"), "{e}");
+    assert_eq!(starts().len(), 3, "{:?}", starts());
+}
+
+/// A headless run can go to GitHub while it runs, and knows how. One that
+/// outlives this process can't, and starts all the same.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_headless_run_can_go_to_github() {
+    use crate::access::services::tests::{status, Server};
+    use crate::server::shared::spending;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let claude = root.join("claude");
+    let script = r#"#!/bin/sh
+case " $* " in *" --print "*) ;; *) exit 0 ;; esac
+cd "$(dirname "$0")"
+printf '%s %s %s\n' "$IKENGA_GITHUB_URL" "$IKENGA_GITHUB_PASS" "$*" > start
+cat > /dev/null
+while [ ! -e go ]; do sleep 0.02; done
+echo '{"type":"system","subtype":"init","session_id":"sess-1"}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+"#;
+    std::fs::write(&claude, script).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut env = stub_env(&root);
+    env.resolver = Arc::new(StubResolver(claude));
+    let server = Server::new().await;
+    let part = server.bos_part();
+    let run = spawn_run(&env, &NoInProcessEngines, opts("claude-code", "hello", None), "cli");
+    let run = spending::IN_TEST.scope(part, run).await.unwrap();
+    let start = || std::fs::read_to_string(root.join("start")).unwrap_or_default();
+    assert!(wait_for(|| async { start().ends_with('\n') }).await);
+    let start = start();
+    assert!(start.contains("--append-system-prompt GitHub is connected"), "{start}");
+    let mut words = start.split(' ');
+    let (url, pass) = (words.next().unwrap(), words.next().unwrap());
+    assert_eq!(status(url, pass, "/").await, 200);
+    std::fs::write(root.join("go"), "").unwrap();
+    assert!(wait_for(|| async { row_status(&env.db, &run.run_id).await == "done" }).await);
+    assert!(wait_for(|| async { status(url, pass, "/").await == 401 }).await);
+}
+
+/// An agent whose access is stopped starts nothing, and nothing is written
+/// down for it, until it is allowed again.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_headless_run_of_a_stopped_agent_doesnt_start() {
+    use crate::access::services::tests::{mia, Server};
+    use crate::server::shared::spending;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let env = stub_env(&tmp.path().canonicalize().unwrap());
+    let server = Server::new().await;
+    let part = server.bos_part();
+    let start = || {
+        let run = spawn_run(
+            &env,
+            &NoInProcessEngines,
+            opts("claude-code", "hello", None),
+            "cli",
+        );
+        spending::IN_TEST.scope(part.clone(), spending::for_seat(mia().unwrap(), run))
+    };
+    server.stop_mia().await;
+    let refused = start().await.err().unwrap();
+    assert!(refused.starts_with("agent_stopped: "), "{refused}");
+    let pool = env.db.ensure_pool().await.unwrap();
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chi_cache")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+
+    server.allow_mia().await;
+    let run = start().await.unwrap();
+    assert!(wait_for(|| async { row_status(&env.db, &run.run_id).await == "done" }).await);
 }

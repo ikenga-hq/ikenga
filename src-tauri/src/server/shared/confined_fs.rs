@@ -225,7 +225,12 @@ mod tests {
         assert_eq!(std::fs::read_to_string(d.join("f")).unwrap(), "two");
         let leftovers: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().collect();
         assert_eq!(leftovers.len(), 1, "no temp file left behind");
-        let e = reach.write(&base.join("../x"), "x").unwrap_err();
+        let e = reach
+            .write(
+                &Path::new(&crate::test_paths::typed(&base)).join("../x"),
+                "x",
+            )
+            .unwrap_err();
         assert!(e.to_string().contains("`..`"), "{e}");
         let e = reach.write(Path::new("rel/x"), "x").unwrap_err();
         assert!(e.to_string().contains("not absolute"), "{e}");

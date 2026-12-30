@@ -887,8 +887,12 @@ mod tests {
         assert_eq!(leftover_store_file(tmp.path()), None, "no secrets/ at all");
         // `secrets` as a regular file: stat of secrets/<file> fails with
         // ENOTDIR, not NotFound, so the scan must report it (fail closed).
-        std::fs::write(tmp.path().join(SECRETS_DIR), b"").unwrap();
-        assert!(leftover_store_file(tmp.path()).is_some());
+        // Windows says "not found" there too, and has no daemon with a store like this.
+        #[cfg(unix)]
+        {
+            std::fs::write(tmp.path().join(SECRETS_DIR), b"").unwrap();
+            assert!(leftover_store_file(tmp.path()).is_some());
+        }
     }
 
     #[test]

@@ -20,6 +20,8 @@ export interface ServiceField {
 	hidden: boolean;
 	/** The saved secret it becomes, when it becomes one. */
 	key?: string;
+	/** Other names teams save the same key under. */
+	also?: readonly string[];
 }
 
 export interface ServiceDef {
@@ -40,12 +42,21 @@ const DOES: Readonly<Record<string, string>> = {
 	stripe: 'Payments',
 };
 
-const modelKey = (id: string, name: string, key: string): ServiceDef => ({
+const oneKey = (
+	id: string,
+	name: string,
+	does: string,
+	label: string,
+	key: string,
+	also?: readonly string[]
+): ServiceDef => ({
 	id,
 	name,
-	does: 'Models, for packages that call them directly',
-	fields: [{ id: 'key', label: 'API key', required: true, hidden: true, key }],
+	does,
+	fields: [{ id: 'key', label, required: true, hidden: true, key, also }],
 });
+const modelKey = (id: string, name: string, key: string) =>
+	oneKey(id, name, 'Models, for packages that call them directly', 'API key', key);
 
 export const SERVICES: readonly ServiceDef[] = [
 	...CONNECTOR_REGISTRY.map(
@@ -67,7 +78,32 @@ export const SERVICES: readonly ServiceDef[] = [
 	),
 	modelKey('anthropic', 'Anthropic', 'ANTHROPIC_API_KEY'),
 	modelKey('openai', 'OpenAI', 'OPENAI_API_KEY'),
+	oneKey(
+		'openrouter',
+		'OpenRouter',
+		'Models from many companies, with one key',
+		'API key',
+		'OPENROUTER_API_KEY'
+	),
+	modelKey('aimlapi', 'AI/ML API', 'AIML_API_KEY'),
+	oneKey('github', 'GitHub', 'Code, issues and pull requests', 'Access token', 'GITHUB_TOKEN', [
+		'GH_TOKEN',
+		'GITHUB_PAT',
+		'GITHUB_ACCESS_TOKEN',
+		'GITHUB_API_KEY',
+	]),
+	oneKey('linear', 'Linear', 'Issues and projects', 'API key', 'LINEAR_API_KEY', [
+		'LINEAR_TOKEN',
+		'LINEAR_ACCESS_TOKEN',
+	]),
 ];
+
+/** Every name a field's secret goes by, the usual one first. */
+export const keyNames = (f: ServiceField): string[] => (f.key ? [f.key, ...(f.also ?? [])] : []);
+
+/** Where a new value goes: over the one that is saved, whatever its name. */
+export const saveAs = (f: ServiceField, savedKeys: readonly string[]): string | undefined =>
+	keyNames(f).find((k) => savedKeys.includes(k)) ?? f.key;
 
 export type ServiceState = 'set_up' | 'key_missing' | 'not_used' | 'unknown';
 
@@ -101,7 +137,7 @@ function usedBy(def: ServiceDef, installed: readonly InstalledManifest[]): strin
 		.filter((p) => {
 			if (def.connector) return manifestTriggersConnector(p.manifest, def.connector);
 			const asks = p.manifest.permissions?.['vault.keys'] ?? [];
-			return def.fields.some((f) => f.key && asks.includes(f.key));
+			return def.fields.some((f) => keyNames(f).some((k) => asks.includes(k)));
 		})
 		.map((p) => p.display)
 		.sort((a, b) => a.localeCompare(b));
@@ -117,9 +153,7 @@ export function serviceViews(
 		let complete: boolean;
 		let saved: boolean;
 		let missing: string[] = [];
-		const savedKeys = def.fields.flatMap((f) =>
-			f.key && facts.keys?.includes(f.key) ? [f.key] : []
-		);
+		const savedKeys = def.fields.flatMap((f) => keyNames(f).filter((k) => facts.keys?.includes(k)));
 		let why: string | null = null;
 
 		if (def.id === 'supabase') {
@@ -130,7 +164,7 @@ export function serviceViews(
 		} else {
 			const keys = facts.keys ? new Set(facts.keys) : null;
 			why = keys ? null : facts.keysWhy;
-			const absent = required.filter((f) => f.key && !keys?.has(f.key));
+			const absent = required.filter((f) => f.key && !keyNames(f).some((k) => keys?.has(k)));
 			complete = keys !== null && absent.length === 0;
 			saved = savedKeys.length > 0;
 			missing = keys ? absent.map((f) => f.label) : [];

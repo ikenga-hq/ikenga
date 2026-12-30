@@ -35,7 +35,12 @@ export interface Heard {
 }
 
 /** What is new in the last turns since `heard`, which it brings up to date. */
-export function whatToSay(turns: readonly Turn[], engine: string, heard: Heard): string[] {
+export function whatToSay(
+	turns: readonly Turn[],
+	engine: string,
+	heard: Heard,
+	sharedKey = false
+): string[] {
 	const name = engineName(engine);
 	const out: string[] = [];
 	const once = (key: string, state: string, text: string) => {
@@ -68,7 +73,7 @@ export function whatToSay(turns: readonly Turn[], engine: string, heard: Heard):
 			} else if (item.type === 'notice') once(item.key, 'said', item.text);
 		}
 		if (turn.end && !turn.id.startsWith('between:')) {
-			const failure = failureOf(turn.end, engine);
+			const failure = failureOf(turn.end, turn.engine, sharedKey && turn.engine === engine);
 			const took = turn.end.durationMs === null ? '' : ` in ${duration(turn.end.durationMs)}`;
 			once(
 				`end:${turn.id}`,
@@ -89,18 +94,19 @@ export function Announcer({ view, engine }: { view: SessionView; engine: string 
 	const count = useRef(0);
 	const [lines, setLines] = useState<{ n: number; text: string }[]>([]);
 	const { turns, hasEarlier } = view;
+	const sharedKey = view.session?.account === 'shared';
 	useEffect(() => {
 		// History isn't news: what is there when it opens is only noted.
 		if (!heard.current) {
 			if (!turns.length && hasEarlier) return;
 			heard.current = { said: new Map() };
-			whatToSay(turns, engine, heard.current);
+			whatToSay(turns, engine, heard.current, sharedKey);
 			return;
 		}
-		const news = whatToSay(turns, engine, heard.current);
+		const news = whatToSay(turns, engine, heard.current, sharedKey);
 		if (!news.length) return;
 		setLines((l) => [...l, ...news.map((text) => ({ n: count.current++, text }))].slice(-6));
-	}, [turns, hasEarlier, engine]);
+	}, [turns, hasEarlier, engine, sharedKey]);
 	return (
 		<div className="tl-sr" role="status" aria-live="polite" aria-atomic="false">
 			{lines.map((l) => (

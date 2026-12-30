@@ -412,6 +412,11 @@ impl PkgIndex {
         }
     }
 
+    /// The manifests of the packages that this server uses.
+    pub fn manifests(&self) -> impl Iterator<Item = &crate::pkg::manifest::Manifest> {
+        self.live.values().map(|p| &p.manifest)
+    }
+
     /// The `pkg_health_scan` payload: the `records_unavailable` row first,
     /// then every issue the index recorded (see the module docs).
     pub fn health_scan(&self) -> Vec<HealthIssue> {

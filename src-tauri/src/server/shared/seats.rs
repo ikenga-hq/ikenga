@@ -48,6 +48,7 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use uuid::Uuid;
 
 use super::projects::get_active_project_id;
+use super::spending;
 use crate::pty::TerminalDescriptor;
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -2644,7 +2645,8 @@ where
     };
     precheck_unbinds(pool, &row.id, &predicted, actor, now).await?;
 
-    let run_id = engine(call).await.map_err(SeatError::engine_failed)?;
+    let started = spending::for_seat(seat_of(&row), engine(call)).await;
+    let run_id = started.map_err(SeatError::engine_failed)?;
     let out = bind_after_engine(pool, &row, &run_id, actor).await?;
     let seat = view_of(pool, world, out.dest).await?;
     Ok((
@@ -2738,15 +2740,15 @@ where
     let chi = load_chi_for(pool, &row).await?;
     let previous = derive(&row, chi.as_ref(), world).session;
     let root = project_root(pool, &row.project_id).await?;
-    let run_id = engine(EngineCall::Start {
+    let call = EngineCall::Start {
         engine_id: row.engine_id.clone(),
         prompt,
         cwd: root,
         resume_session_id: None,
         persistent,
-    })
-    .await
-    .map_err(SeatError::engine_failed)?;
+    };
+    let started = spending::for_seat(seat_of(&row), engine(call)).await;
+    let run_id = started.map_err(SeatError::engine_failed)?;
     let out = bind_after_engine(pool, &row, &run_id, actor).await?;
     let seat = view_of(pool, world, out.dest).await?;
     Ok((
@@ -3445,6 +3447,13 @@ where
     Ok((IdleSend::Sent { run_id: sent }, effects))
 }
 
+fn seat_of(row: &SeatRow) -> spending::Agent {
+    spending::Agent {
+        id: row.id.clone(),
+        name: row.name.clone(),
+    }
+}
+
 /// §4.5, one seat of the queue poller: send its queued text once its run
 /// leaves `queued` / `running`, through `engine` (the `chi_resume` core).
 /// Takes the seat's mutex. Returns the §10 event to emit, if any: `updated`
@@ -3512,11 +3521,16 @@ where
         }
     }
     store().dequeue(id);
-    let sent = engine(EngineCall::ResumeRun {
+    let call = EngineCall::ResumeRun {
         run_id: run_id.clone(),
-        prompt: queued.prompt,
-    })
-    .await;
+        prompt: queued.prompt.clone(),
+    };
+    let sent = spending::for_seat(seat_of(&row), engine(call)).await;
+    if matches!(&sent, Err(e) if e.starts_with(spending::LIMIT_CODE)) {
+        // It waits for more to spend, not for anybody to send it again.
+        store().enqueue(id, queued);
+        return None;
+    }
     let ev = changed(&row, vec!["updated"], None);
     Some(match sent {
         Ok(_) => {

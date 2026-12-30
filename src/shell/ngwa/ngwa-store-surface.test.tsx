@@ -248,7 +248,7 @@ describe('the Store', () => {
 		}
 		// Only of what it really doesn't ask for.
 		expect(panel().querySelector('[data-not-asked]')?.textContent).toBe(
-			'It does not ask to write files outside its own folder or to read your saved keys.'
+			'It does not ask to read your saved keys.'
 		);
 		// Signed by us as a list, and not by whoever made it: both are said.
 		expect(panel().querySelector('[data-trust-how]')?.textContent).toMatch(

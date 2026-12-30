@@ -191,6 +191,35 @@ impl SettingsManager {
             .await
     }
 
+    /// What someone the project is shared with reads: the defaults with the project's own
+    /// file over them. The Owner's personal file isn't opened, so neither its values nor
+    /// its path, that it is there or that it can't be read shows.
+    pub async fn read_shared(&self, project_id: &str) -> Result<SettingsReadResult, String> {
+        self.ensure_migration_ready()?;
+        let pool = self.db.ensure_pool().await?;
+        let scope = SettingsScope::Project;
+        let paths = resolve_paths(&pool, &self.home, scope, Some(project_id)).await?;
+        let project = match &paths.project {
+            Some(path) => read_document(path)?,
+            None => None,
+        };
+        let personal = SettingsDocument::default();
+        let overlay = project.as_ref().map(SettingsDocument::project_overlay);
+        Ok(SettingsReadResult {
+            effective: effective_document(scope, &personal, overlay.as_ref(), true),
+            overrides: overlay.map(|o| o.leaf_paths()).unwrap_or_default(),
+            personal,
+            personal_path: String::new(),
+            personal_present: false,
+            project_present: project_file_present(&paths.project),
+            project,
+            project_path: paths.project.map(|p| p.to_string_lossy().into_owned()),
+            project_id: paths.project_id,
+            project_root: paths.project_root.map(|p| p.to_string_lossy().into_owned()),
+            scope,
+        })
+    }
+
     async fn read_scoped(
         &self,
         scope: SettingsScope,
@@ -282,6 +311,48 @@ impl SettingsManager {
     ) -> Result<SettingsReadResult, String> {
         self.ensure_migration_ready()?;
         let _write_guard = self.write_lock.lock().await;
+        let screenshot_result = self
+            .store_field(scope, project_id, field, value, remove)
+            .await?;
+        let cached = cache_writes_allowed(scope, project_id);
+        let read_result = self.read_scoped(scope, project_id, cached).await;
+        if !cached {
+            self.refresh_cache().await?;
+        }
+        screenshot_result?;
+        read_result
+    }
+
+    /// [`Self::write_field`] for someone the project is shared with: its own file, and
+    /// the answer of [`Self::read_shared`].
+    pub async fn write_shared_field(
+        &self,
+        project_id: &str,
+        field: &str,
+        value: Value,
+        remove: bool,
+    ) -> Result<SettingsReadResult, String> {
+        self.ensure_migration_ready()?;
+        let _write_guard = self.write_lock.lock().await;
+        self.store_field(SettingsScope::Project, Some(project_id), field, value, remove)
+            .await??;
+        // Of the Owner's own project, and no part of the answer.
+        if let Err(e) = self.refresh_cache().await {
+            tracing::warn!("[settings] cache refresh after a shared write failed: {e}");
+        }
+        self.read_shared(project_id).await
+    }
+
+    /// The write itself, under [`Self::write_lock`]. The inner result is of the
+    /// screenshot folder's own file, which is told after the settings were read again.
+    async fn store_field(
+        &self,
+        scope: SettingsScope,
+        project_id: Option<&str>,
+        field: &str,
+        value: Value,
+        remove: bool,
+    ) -> Result<Result<(), String>, String> {
         if scope == SettingsScope::Project && schema::is_personal_only_field(field) {
             return Err(format!("settings field is personal-only: {field}"));
         }
@@ -311,9 +382,7 @@ impl SettingsManager {
         let existing = read_document(&path)?;
         if remove && existing.is_none() {
             self.delete_field_cache(field, cache_project_id).await?;
-            return self
-                .read_scoped(scope, project_id, cache_writes_allowed(scope, project_id))
-                .await;
+            return Ok(Ok(()));
         }
         let mut document = existing.unwrap_or_else(SettingsDocument::default);
         let mut project_file_removed = false;
@@ -330,7 +399,7 @@ impl SettingsManager {
                 write_document(&path, &document)?;
             }
         } else {
-            document.set_field(field, value.clone())?;
+            document.edit(|d| d.set_field(field, value.clone()))?;
             if scope == SettingsScope::Project && !document.has_content() {
                 if let Err(error) = std::fs::remove_file(&path) {
                     if error.kind() != std::io::ErrorKind::NotFound {
@@ -360,15 +429,7 @@ impl SettingsManager {
             tracing::warn!("[settings] watcher refresh after write failed: {e}");
         }
         self.emit_change(&path);
-        let cached = cache_writes_allowed(scope, project_id);
-        let read_result = self
-            .read_scoped(scope, project_id, cached)
-            .await;
-        if !cached {
-            self.refresh_cache().await?;
-        }
-        screenshot_result?;
-        read_result
+        Ok(screenshot_result)
     }
 
     pub async fn set_legacy(&self, key: &str, raw: &str) -> Result<(), String> {
@@ -399,7 +460,7 @@ impl SettingsManager {
             SettingsScope::Personal => paths.personal.clone(),
         };
         let mut document = read_document(&path)?.unwrap_or_else(SettingsDocument::default);
-        schema::apply_legacy_value(&mut document, key, raw)?;
+        document.edit(|d| schema::apply_legacy_value(d, key, raw))?;
         if scope == SettingsScope::Project && !document.has_content() {
             if let Err(error) = std::fs::remove_file(&path) {
                 if error.kind() != std::io::ErrorKind::NotFound {
@@ -512,7 +573,8 @@ impl SettingsManager {
                 .project
                 .ok_or_else(|| "the selected project has no filesystem root".to_string())?,
         };
-        if !path.exists() {
+        // Behind a link to another computer it isn't asked for, and writing refuses.
+        if scope::is_elsewhere(&path, 2) || !path.exists() {
             write_document(&path, &SettingsDocument::default())?;
         }
         open_path(&path)?;
@@ -714,7 +776,7 @@ impl SettingsManager {
                 return false;
             };
             let path = project_path(&root);
-            path.is_file() && read_document(&path).is_ok()
+            !scope::is_elsewhere(&path, 2) && path.is_file() && read_document(&path).is_ok()
         }))
     }
 
@@ -863,6 +925,9 @@ impl SettingsManager {
         let parent = path
             .parent()
             .ok_or_else(|| format!("settings path has no parent: {}", path.display()))?;
+        if scope::is_elsewhere(parent, 1) {
+            return Ok(());
+        }
         let watch_dir = if parent.exists() {
             parent.to_path_buf()
         } else {
@@ -1062,7 +1127,8 @@ fn remove_file_if_exists(path: &Path) -> Result<(), String> {
 }
 
 fn project_file_present(path: &Option<PathBuf>) -> bool {
-    path.as_ref().is_some_and(|path| path.exists())
+    path.as_ref()
+        .is_some_and(|path| !scope::is_elsewhere(path, 2) && path.exists())
 }
 
 fn now_ms() -> i64 {
@@ -1141,7 +1207,15 @@ mod tests {
             serde_json::json!({
                 "version": 1,
                 "appearance": { "theme": "C" },
-                "engines": { "defaultShellId": "theirs", "customShellProfiles": shell("theirs") },
+                "engines": {
+                    "defaultShellId": "theirs",
+                    "customShellProfiles": shell("theirs"),
+                    "claudeTerminalsAsk": true,
+                    "claudeModel": "theirs",
+                    "claudeEffort": "max",
+                    "claudeConversationMode": "bypassPermissions",
+                    "claudeTerminalMode": "auto",
+                },
             })
             .to_string(),
         )
@@ -1181,9 +1255,37 @@ mod tests {
             Some(&serde_json::json!("theirs"))
         );
         assert!(!theirs(&shells().await), "{:?}", shells().await);
+        // Nor how Claude Code starts, skipping everything above all.
+        for (field, own) in [
+            ("engines.claudeModel", Value::Null),
+            ("engines.claudeEffort", Value::Null),
+            (
+                "engines.claudeConversationMode",
+                serde_json::json!("default"),
+            ),
+            ("engines.claudeTerminalMode", Value::Null),
+        ] {
+            assert_eq!(read.effective.get_field(field), Some(&own), "{field}");
+        }
+        // Whether Claude terminals ask is no project's to say, either way.
+        let asks = "engines.claudeTerminalsAsk";
+        assert_eq!(read.effective.get_field(asks), Some(&serde_json::json!(false)));
+        m.write_field(SettingsScope::Personal, None, asks, serde_json::json!(true), false)
+            .await
+            .unwrap();
+        let read = m.read(SettingsScope::Project, None).await.unwrap();
+        assert_eq!(read.effective.get_field(asks), Some(&serde_json::json!(true)));
         for (field, value) in [
             ("engines.defaultShellId", serde_json::json!("x")),
             ("engines.customShellProfiles", shell("x")),
+            ("engines.claudeTerminalsAsk", serde_json::json!(false)),
+            ("engines.claudeModel", serde_json::json!("opus")),
+            ("engines.claudeEffort", serde_json::json!("max")),
+            (
+                "engines.claudeConversationMode",
+                serde_json::json!("bypassPermissions"),
+            ),
+            ("engines.claudeTerminalMode", serde_json::json!("auto")),
         ] {
             let e = m
                 .write_field(SettingsScope::Project, None, field, value, false)

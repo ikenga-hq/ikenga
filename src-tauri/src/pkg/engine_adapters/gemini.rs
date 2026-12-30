@@ -27,6 +27,7 @@ use anyhow::{anyhow, Context, Result};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
+use crate::server::shared::links::remove_link;
 use super::symlink::symlink_dir;
 use super::transcoder::md_to_gemini_command_toml;
 use crate::pkg::engine_adapter::{EngineAdapter, InstallReport};
@@ -187,7 +188,7 @@ impl GeminiAdapter {
                         report.skipped.push(target.display().to_string());
                         return Ok(report);
                     }
-                    std::fs::remove_file(&target)
+                    remove_link(&target)
                         .with_context(|| format!("rm stale symlink {}", target.display()))?;
                     report
                         .warnings
@@ -213,7 +214,7 @@ impl GeminiAdapter {
         let target = Self::asset_target(kind, pkg_slug)?;
         match std::fs::symlink_metadata(&target) {
             Ok(meta) if meta.file_type().is_symlink() => {
-                if let Err(e) = std::fs::remove_file(&target) {
+                if let Err(e) = remove_link(&target) {
                     log::warn!("[engine.gemini] rm symlink {}: {e}", target.display());
                 }
             }
@@ -305,10 +306,7 @@ impl GeminiAdapter {
             let tmp_name = format!(
                 ".{out_name}.{}.{}.tmp",
                 std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or(0)
+                uuid::Uuid::new_v4().simple()
             );
             let tmp = out_dir.join(tmp_name);
             if let Err(e) = std::fs::write(&tmp, &toml) {
@@ -394,10 +392,7 @@ impl GeminiAdapter {
         let tmp_name = format!(
             ".settings.json.{}.{}.tmp",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
+            uuid::Uuid::new_v4().simple()
         );
         let tmp = parent.join(tmp_name);
         std::fs::write(&tmp, pretty).with_context(|| format!("write {}", tmp.display()))?;
@@ -659,8 +654,10 @@ mod tests {
         let path = GeminiAdapter::settings_path().unwrap();
         // Settings file must live under `~/.gemini/`.
         let home_str = std::env::var("HOME").unwrap();
-        let expected_prefix = format!("{home_str}/.gemini/settings.json");
-        assert_eq!(path.display().to_string(), expected_prefix);
+        assert_eq!(
+            path,
+            Path::new(&home_str).join(".gemini").join("settings.json")
+        );
 
         let raw = std::fs::read_to_string(&path).unwrap();
         let v: Value = serde_json::from_str(&raw).unwrap();

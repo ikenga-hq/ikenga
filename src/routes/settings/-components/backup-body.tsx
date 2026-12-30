@@ -24,7 +24,9 @@ import {
 } from '@/lib/tauri-cmd';
 import { confirm as confirmDialog, save as saveDialog } from '@/lib/transport/dialog-shim';
 import { NOT_AVAILABLE_ON_SERVER_YET } from '@/lib/transport/unavailable';
+import { readActionsFiles } from '@/lib/actions/client';
 import { RestoreWizard } from '@/shell/backup/restore-wizard';
+import { backupDate, formatBytes, isSafetyCopy } from '@/shell/backup/words';
 import {
 	errorText,
 	SettingsCard,
@@ -41,23 +43,9 @@ export function byNewest(rows: readonly BackupSummary[]): BackupSummary[] {
 	return [...rows].sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
 }
 
-export function formatBytes(n: number): string {
-	if (n < 1024) return `${n} B`;
-	if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-	if (n < 1024 ** 3) return `${(n / 1024 / 1024).toFixed(1)} MB`;
-	return `${(n / 1024 ** 3).toFixed(1)} GB`;
-}
-
-export function backupDate(iso: string): string | null {
-	const at = new Date(iso);
-	if (!iso || Number.isNaN(at.getTime())) return null;
-	return at.toLocaleString(undefined, { dateStyle: 'long', timeStyle: 'short' });
-}
-
 interface ExportDraft {
 	dest: string;
 	includeSecrets: boolean;
-	otherComputer: boolean;
 	passphrase: string;
 	again: string;
 }
@@ -72,6 +60,17 @@ export function BackupSectionBody() {
 	const [error, setError] = useState<string | null>(null);
 	const [done, setDone] = useState<string | null>(null);
 	const [restoreOpen, setRestoreOpen] = useState(false);
+	// A password in a command of one's own can be read in the file, so that is said.
+	const own = useQuery({
+		queryKey: ['settings', 'backup', 'own-actions'],
+		queryFn: async () => {
+			const all = (await readActionsFiles()).personal.actions;
+			// One that can't be read goes along as it is.
+			return all.present && (all.document === null || (all.document.actions ?? []).length > 0);
+		},
+		enabled: draft !== null,
+		staleTime: 0,
+	});
 	const rows = byNewest(backups.data ?? []);
 	const refresh = () => qc.invalidateQueries({ queryKey: BACKUPS_QUERY_KEY });
 
@@ -85,7 +84,7 @@ export function BackupSectionBody() {
 				filters: [{ name: 'Ikenga backup', extensions: ['ikbak'] }],
 			});
 			if (dest) {
-				setDraft({ dest, includeSecrets: true, otherComputer: false, passphrase: '', again: '' });
+				setDraft({ dest, includeSecrets: true, passphrase: '', again: '' });
 			}
 		} catch (e) {
 			setError(`Couldn’t choose where to save it: ${errorText(e)}`);
@@ -108,7 +107,7 @@ export function BackupSectionBody() {
 			const res = await backupExport(draft.dest, {
 				includeSecrets: draft.includeSecrets,
 				passphrase: draft.includeSecrets ? draft.passphrase : undefined,
-				pathMode: draft.otherComputer ? 'tokenized' : 'raw',
+				pathMode: 'tokenized',
 			});
 			setDraft(null);
 			const outside =
@@ -116,7 +115,7 @@ export function BackupSectionBody() {
 					? ` ${res.path_warnings_count} folder path${res.path_warnings_count === 1 ? ' is' : 's are'} outside your home folder and may not work on another computer.`
 					: '';
 			setDone(
-				`Backed up ${formatBytes(res.size_bytes)} to ${res.path}, with ${res.pkg_count} packages and ${res.secrets_count} secrets.${outside}`
+				`Backed up ${formatBytes(res.size_bytes)} to ${res.path}, with ${res.pkg_count} packages and ${res.secrets_count} secrets.${outside}${(res.left_out ?? []).map((l) => ` ${l}`).join('')}`
 			);
 			void refresh();
 		} catch (e) {
@@ -193,7 +192,8 @@ export function BackupSectionBody() {
 			)}
 			{backups.isSuccess && rows.length === 0 && (
 				<SettingsEmpty title="No backups yet">
-					Make one before you move to another computer. Ikenga doesn’t make them by itself.
+					Make one before you move to another computer. Ikenga makes one by itself only before a
+					restore.
 				</SettingsEmpty>
 			)}
 			{rows.map((b) => {
@@ -201,7 +201,9 @@ export function BackupSectionBody() {
 				return (
 					<SettingsRow
 						key={b.path}
-						label={date ?? b.path}
+						label={
+							date && isSafetyCopy(b.path) ? `${date}, made before a restore` : (date ?? b.path)
+						}
 						desc={
 							date ? (
 								<>
@@ -227,7 +229,7 @@ export function BackupSectionBody() {
 					<DialogHeader>
 						<DialogTitle>Back up now</DialogTitle>
 						<DialogDescription className="[overflow-wrap:anywhere]">
-							Settings, packages, layout and lists, in one file: {draft?.dest}
+							Settings, shortcuts, packages, layout and lists, in one file: {draft?.dest}
 						</DialogDescription>
 					</DialogHeader>
 					{draft && (
@@ -273,19 +275,13 @@ export function BackupSectionBody() {
 									</label>
 								</div>
 							)}
-							<div className="flex items-start justify-between gap-4">
-								<span>
-									Make it work on another computer
-									<span className="block text-xs text-muted-foreground">
-										Rewrites folder paths that start at your home folder.
-									</span>
-								</span>
-								<Switch
-									aria-label="Make it work on another computer"
-									checked={draft.otherComputer}
-									onCheckedChange={(on) => setDraft({ ...draft, otherComputer: on })}
-								/>
-							</div>
+							{/* Not known counts as yes: better said once too often. */}
+							{(own.data || own.isError) && (
+								<p className="m-0 text-xs text-muted-foreground" data-own-actions>
+									Your own actions go along. The file isn’t locked, so a password in one of their
+									commands can be read in it.
+								</p>
+							)}
 							{(error || (draft.again && draftProblem)) && (
 								<p role="alert" className="m-0 text-xs text-[var(--danger-text)]">
 									{error ?? draftProblem}

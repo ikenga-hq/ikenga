@@ -1,5 +1,5 @@
 // DEC-74 (Round 58) — which Ngwa snapshot items belong to a given Explorer
-// project scope. Shared by the "Ngwa · project" Explorer section and its
+// project scope. Shared by the "Equipment" Explorer section and its
 // row-count badge so they can never disagree.
 //
 // DEC-71: `'default'` is the shell's personal-scope sentinel

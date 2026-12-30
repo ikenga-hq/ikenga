@@ -36,12 +36,17 @@ use crate::server::shared::acp_mode::AcpSessionMode;
 use crate::server::shared::chi_exec::{self, ChiEnv, EngineLaunch, StderrTail, ENGINE_PIPED_OPTS};
 use crate::server::shared::chi_liveness::{probe_pid, PidProbe};
 use crate::server::shared::chi_runner;
+use crate::server::shared::service_access::GithubPass;
+use crate::server::shared::spending::Billing;
 
 /// How long it gets to come up: the first start in WSL boots the VM.
 const START_WAIT: Duration = Duration::from_secs(60);
 const CALL_WAIT: Duration = Duration::from_secs(30);
 /// Its list can come from the network. Without it any model is taken.
 const MODELS_WAIT: Duration = Duration::from_secs(5);
+/// Who pays is asked before a turn may start. Without an answer it counts as
+/// not known.
+const BILLING_WAIT: Duration = Duration::from_secs(10);
 /// How long ending what a stopped turn left running may hold up its end.
 const CLEAN_WAIT: Duration = Duration::from_secs(2);
 
@@ -68,6 +73,10 @@ const REFUSED: &str = "The person refused this.";
 pub(crate) struct CodexDriver;
 
 impl Driver for CodexDriver {
+    fn provider(&self, _model: Option<&str>) -> String {
+        "openai".into()
+    }
+
     fn name(&self) -> &'static str {
         "Codex"
     }
@@ -99,7 +108,7 @@ impl Driver for CodexDriver {
             let launch = chi_exec::resolve_engine("codex", &resolver, &spec.cwd).await?;
             not_on_windows(&launch)?;
             let gate = Gate::new()?;
-            let server = asking_server(&launch, &spec.cwd, &gate).await?;
+            let server = asking_server(&launch, &spec, &gate).await?;
             let pgid = server.pid;
             match CodexProcess::run(server, gate, spec, &launch, out).await {
                 Ok(engine) => Ok(Box::new(engine) as Box<dyn LiveEngine>),
@@ -115,6 +124,7 @@ impl Driver for CodexDriver {
         &'a self,
         env: &'a ChiEnv,
         cwd: &'a str,
+        _shared: bool,
     ) -> BoxFuture<'a, Result<Vec<String>, String>> {
         Box::pin(async move {
             chi_exec::guard_identity()?;
@@ -128,6 +138,10 @@ impl Driver for CodexDriver {
                 Err(e) => Err(format!("Codex didn't list its models: {e}")),
             }
         })
+    }
+
+    fn billing<'a>(&'a self, env: &'a ChiEnv, cwd: &'a str) -> BoxFuture<'a, Billing> {
+        Box::pin(billing(env, cwd))
     }
 
     fn end_leftover(&self, pid: u32) -> BoxFuture<'_, ()> {
@@ -300,7 +314,7 @@ impl Server {
     async fn start(
         launch: &EngineLaunch,
         cwd: &str,
-        gate: Option<&Gate>,
+        run: Option<(&Gate, &StartSpec)>,
         settings: &[String],
     ) -> Result<Self, String> {
         let mut args = vec!["app-server".to_string()];
@@ -308,7 +322,7 @@ impl Server {
             args.extend(["-c".to_string(), s.clone()]);
         }
         let mut cmd = chi_exec::engine_command(launch, &args, cwd, true);
-        if let Some(gate) = gate {
+        if let Some((gate, spec)) = run {
             let in_wsl = matches!(launch, EngineLaunch::Wsl { .. });
             if in_wsl {
                 let mut names: Vec<String> = std::env::var("WSLENV").into_iter().collect();
@@ -316,6 +330,12 @@ impl Server {
                 cmd.env("WSLENV", names.join(":"));
             }
             cmd.env(gate::FOLDER, engine_path(gate.dir(), in_wsl));
+            if let Some(gateway) = &spec.gateway {
+                gateway.set(&mut cmd);
+            }
+            if let Some(github) = &spec.github {
+                github.set(&mut cmd);
+            }
         }
         // Its own process group, so stopping it reaches the commands it
         // started; killed with this process if that is ever dropped.
@@ -402,14 +422,19 @@ impl Server {
 static TRUSTED: Mutex<Option<(String, String)>> = Mutex::new(None);
 
 /// A Codex that asks Ikenga before every tool call, or none at all.
-async fn asking_server(launch: &EngineLaunch, cwd: &str, gate: &Gate) -> Result<Server, String> {
+async fn asking_server(
+    launch: &EngineLaunch,
+    spec: &StartSpec,
+    gate: &Gate,
+) -> Result<Server, String> {
+    let cwd = spec.cwd.as_str();
     let mut trusted = lock(&TRUSTED).clone();
     let mut wanted = WANTED;
     let mut tried = HashSet::new();
     loop {
         let mut settings = vec![gate::config(trusted.as_ref())];
         settings.extend(REQUIRED.iter().chain(wanted).map(|s| s.to_string()));
-        let server = match Server::start(launch, cwd, Some(gate), &settings).await {
+        let server = match Server::start(launch, cwd, Some((gate, spec)), &settings).await {
             Ok(server) => server,
             Err(_) if !wanted.is_empty() => {
                 wanted = &[];
@@ -490,6 +515,48 @@ async fn models(rpc: &Rpc, hidden: bool) -> Result<Vec<String>, String> {
     let names = all.iter().filter_map(|m| m["model"].as_str());
     let names = names.filter(|m| super::check_model(m).is_ok());
     Ok(names.map(str::to_string).collect())
+}
+
+/// Codex's own word for how it is signed in. No key or token is in it.
+pub(crate) async fn billing(env: &ChiEnv, cwd: &str) -> Billing {
+    let ask = async {
+        chi_exec::guard_identity().ok()?;
+        let launch = chi_exec::resolve_engine("codex", &env.reporting_resolver(), cwd).await;
+        let server = Server::start(&launch.ok()?, cwd, None, &[])
+            .await
+            .ok()?;
+        let billing = account(&server.rpc).await;
+        server.end().await;
+        Some(billing)
+    };
+    let said = tokio::time::timeout(BILLING_WAIT, ask).await;
+    said.ok().flatten().unwrap_or(Billing::Unknown)
+}
+
+async fn account(rpc: &Rpc) -> Billing {
+    match rpc
+        .call_within(MODELS_WAIT, "account/read", json!({}))
+        .await
+    {
+        Ok(said) => billing_of(&said),
+        Err(_) => Billing::Unknown,
+    }
+}
+
+/// Only a plan that one person has for themselves is their own. A company's
+/// can be charged by use, and so can whatever has a name we don't know.
+fn billing_of(said: &Value) -> Billing {
+    let account = &said["account"];
+    match account["type"].as_str() {
+        Some("apiKey") => Billing::Key,
+        Some("chatgpt") if said["requiresOpenaiAuth"] == true => {
+            match account["planType"].as_str() {
+                Some("free" | "go" | "plus" | "pro" | "prolite" | "promax") => Billing::OwnSignIn,
+                _ => Billing::Unknown,
+            }
+        }
+        _ => Billing::Unknown,
+    }
 }
 
 // ─── a conversation ─────────────────────────────────────────────────────────
@@ -598,7 +665,7 @@ impl CodexProcess {
                 }
             }
         };
-        let (begun, known) = tokio::join!(begun, models(&rpc, true));
+        let (begun, known, billing) = tokio::join!(begun, models(&rpc, true), account(&rpc));
         let begun = begun?;
         let thread = begun
             .as_ref()
@@ -680,6 +747,7 @@ impl CodexProcess {
                     external_id: thread,
                 })
                 .await
+                && out.send(DriverEvent::Billing(billing)).await
             {
                 cause = conversation.hold(said, queue, &mut child, &stopping).await;
             }
@@ -1038,6 +1106,10 @@ impl LiveEngine for CodexProcess {
         self.pid
     }
 
+    fn path(&self, path: &std::path::Path) -> String {
+        engine_path(path, self.in_wsl)
+    }
+
     fn prompt<'a>(
         &'a self,
         text: &'a str,
@@ -1168,6 +1240,33 @@ impl LiveEngine for CodexProcess {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_says_who_pays() {
+        let plan = |plan: &str| {
+            json!({
+                "account": { "type": "chatgpt", "email": "ada@example.com", "planType": plan },
+                "requiresOpenaiAuth": true,
+            })
+        };
+        assert_eq!(billing_of(&plan("plus")), Billing::OwnSignIn);
+        let key = json!({ "account": { "type": "apiKey" }, "requiresOpenaiAuth": true });
+        assert_eq!(billing_of(&key), Billing::Key);
+        // The model comes from somewhere else, whatever the sign-in is.
+        let mut elsewhere = plan("plus");
+        elsewhere["requiresOpenaiAuth"] = json!(false);
+        for unclear in [
+            elsewhere,
+            plan("team"),
+            plan("self_serve_business_usage_based"),
+            plan("a_new_one"),
+            json!({ "account": { "type": "amazonBedrock" }, "requiresOpenaiAuth": false }),
+            json!({ "account": null, "requiresOpenaiAuth": true }),
+            json!({}),
+        ] {
+            assert_eq!(billing_of(&unclear), Billing::Unknown, "{unclear}");
+        }
+    }
 
     /// Never looser than the conversation was, as far as Codex lets us say:
     /// its settings may allow anything, and these come before them.

@@ -80,6 +80,11 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(windows)]
 pub const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
+/// Windows-only: the child is made but doesn't run until its thread is resumed, so that it
+/// can be put into a job before it starts anything (`executor::Tree`).
+#[cfg(windows)]
+pub const CREATE_SUSPENDED: u32 = 0x0000_0004;
+
 /// Windows-only: lets the child leave the Job Object the parent runs in, so a
 /// job with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (some launchers, terminals and
 /// CI runners wrap the app in one) doesn't take a detached child down with it.

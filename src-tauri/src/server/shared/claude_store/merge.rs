@@ -843,10 +843,7 @@ pub(super) fn write_text(path: &Path, text: &str) -> Result<()> {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "settings".to_string()),
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
+        uuid::Uuid::new_v4().simple()
     );
     let tmp = parent.join(tmp_name);
     std::fs::write(&tmp, text).with_context(|| format!("write {}", tmp.display()))?;

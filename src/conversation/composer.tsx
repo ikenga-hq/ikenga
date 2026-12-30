@@ -22,6 +22,7 @@ import { MessageBox, useAboveKeyboard } from './message-box';
 import { NOT_FROM_HERE, SKIP } from './modes';
 import { Btn, EngineMark, engineName, openRequests } from './parts';
 import { Queue } from './queue';
+import { SeeSpending } from './spending';
 import { InTerminal } from './terminal';
 
 /** Instead of a composer: why there is none, and the way on. */
@@ -197,6 +198,7 @@ export function Composer({ view, touch }: ComposerProps) {
 					<p className="cvw-hint bad" role="alert">
 						<Info aria-hidden="true" />
 						<span>{view.refused.message}</span>
+						<SeeSpending code={view.refused.code} />
 					</p>
 				)}
 			</div>
@@ -249,7 +251,7 @@ export function Composer({ view, touch }: ComposerProps) {
 				}
 				tools={
 					<>
-						<span className="cvw-with" title="The engine is fixed when a conversation starts">
+						<span className="cvw-with">
 							<EngineMark engine={session.engine_id} />
 							{engine}
 						</span>
@@ -257,6 +259,7 @@ export function Composer({ view, touch }: ComposerProps) {
 							<EngineMenu
 								engine={session.engine_id}
 								cwd={session.cwd}
+								account={session.account ?? null}
 								model={session.model}
 								canSetModel={capabilities.set_model}
 								onModel={actions.setModel}
@@ -267,6 +270,12 @@ export function Composer({ view, touch }: ComposerProps) {
 									return m === SKIP && !can.skip_everything ? NOT_FROM_HERE : null;
 								}}
 								onMode={actions.setMode}
+								others={{
+									onEngine: actions.switchEngine,
+									shares: session.shares,
+									blocked: busy ? `Once ${engine} has finished, or when you stop it.` : null,
+									fresh: view.turns.length === 0 && !view.hasEarlier,
+								}}
 								touch={touch}
 								disabled={!connected}
 							/>

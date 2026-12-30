@@ -13,7 +13,7 @@ import { encodeUrlPath } from './path';
 /** Cheap test for "this document references an image", so a document with no
  *  images never mounts anything. */
 export function hasImageRefs(markdown: string): boolean {
-	return /!\[[^\]]*\]\(|<img\b/i.test(markdown);
+	return /!\[|<img\b/i.test(markdown);
 }
 
 /** http:, https:, data:, blob:, any scheme, or protocol-relative (//host). */
@@ -58,16 +58,32 @@ export function classifyImageSrc(raw: string): ImageSource {
 	return { kind: 'relative', rel: encodeUrlPath(out.join('/')) };
 }
 
+/** The host a picture would come from, when that is somewhere on a network. */
+export function pictureHost(src: string): string | null {
+	// To a browser `\` is `/` here, so `/\host` is an address too.
+	const url = /^[\\/]{2}/.test(src) ? `https:${src.replace(/\\/g, '/')}` : src;
+	if (!/^https?:/i.test(url)) return null;
+	try {
+		return new URL(url).host || url;
+	} catch {
+		return url;
+	}
+}
+
 /** Resolver handed to <Markdown>: the final src, `null` for a refused source,
- *  `undefined` while the folder is still being mounted. */
-export type ImageResolver = (src: string) => string | null | undefined;
+ *  `undefined` while the folder is still being mounted, and `from` for one on the
+ *  internet that isn't to be loaded. */
+export type ImageResolver = (src: string) => string | null | undefined | { from: string };
 
 /** Build a resolver over a mount base URL (`.../v/<token>/`), or `null` when
- *  the mount is not ready yet. */
-export function makeImageResolver(base: string | null): ImageResolver {
+ *  the mount is not ready yet. `outside`: pictures from the internet are loaded. */
+export function makeImageResolver(base: string | null, outside: boolean): ImageResolver {
 	return (src) => {
 		const c = classifyImageSrc(src);
-		if (c.kind === 'external') return c.src;
+		if (c.kind === 'external') {
+			const from = outside ? null : pictureHost(c.src);
+			return from === null ? c.src : { from };
+		}
 		if (c.kind === 'blocked') return null;
 		return base === null ? undefined : `${base}${c.rel}`;
 	};

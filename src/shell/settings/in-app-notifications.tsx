@@ -32,7 +32,7 @@ export function InAppNotifications() {
 	return (
 		<SettingsCard title="In Ikenga" anchor="in-app" desc="What is listed under Needs you.">
 			<SettingsRow
-				label="Permission requests and blocked actions"
+				label="Permission and spending requests, and blocked actions"
 				desc="An agent is waiting for you, or was stopped."
 			>
 				<span className="text-xs text-muted-foreground">Always shown</span>

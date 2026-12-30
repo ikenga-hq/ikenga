@@ -1,8 +1,8 @@
 //! `/api/rpc` bodies for the Claude config / session / detection reads served
 //! in WP-19 slice 5b: the `/claude` config browser (`claude_config_load`,
 //! `claude_config_read_file`, `claude_config_resolve_cascade`), the asset
-//! pins, the on-disk session logs (`claude_list_sessions`,
-//! `claude_read_jsonl`, `claude_session_list`), the wizard's project /
+//! pins, the on-disk session logs (`claude_read_jsonl`,
+//! `past_sessions_page`), the wizard's project /
 //! config listers, `engine_layout` and `terminal_detect_shells`.
 //!
 //! Same house pattern as `rpc_local` / `rpc_shell`: the arm *names* stay in
@@ -56,10 +56,12 @@ use super::rpc::RpcResponse;
 use super::rpc_local::{pa_db, respond};
 use super::rpc_shell::targ;
 use super::shared::claude_config::{self, ClaudeConfig, ScanError};
-use super::shared::claude_sessions::{self, projects_root_in};
+use super::shared::claude_sessions::past;
+use super::shared::claude_sessions::replay::Place;
+use super::shared::claude_sessions::{self, projects_root_in, replay};
 use super::shared::claude_store::{self, DaemonChecks, Vault};
 use super::shared::ngwa::{self, NotServed, PkgInput, SnapshotInputs};
-use super::shared::projects::{self, FsReach};
+use super::shared::projects;
 use super::shared::transcript_usage;
 use super::shared::{
     agent_config, agent_projects, agents, engine_layout, settings_cascade, shell_detect,
@@ -292,24 +294,6 @@ pub(super) async fn claude_asset_list_pins(state: &AppState, args: &Value) -> Rp
 
 // ─── Session logs ────────────────────────────────────────────────────────────
 
-/// The desktop's two-phase listing over the router home's
-/// `~/.claude/projects`, confined to it. `projectDir` only ever selects a
-/// slug dir by name (it is never joined onto the root).
-pub(super) async fn claude_list_sessions(state: &AppState, args: &Value) -> RpcResponse {
-    let r = async {
-        let project_dir: Option<String> = targ(args, &["projectDir", "project_dir"])?;
-        let limit: Option<usize> = targ(args, &["limit"])?;
-        let root = projects_root(state)?;
-        tokio::task::spawn_blocking(move || {
-            claude_sessions::list_sessions(&root, project_dir.as_deref(), limit, FsReach::Confined)
-        })
-        .await
-        .map_err(|e| format!("join failed: {e}"))?
-    }
-    .await;
-    respond("claude_list_sessions", r)
-}
-
 /// One transcript, by session id, from inside `~/.claude/projects` only.
 /// `tail: n` answers only the last `n` conversation events, with heavy tool
 /// payloads clipped (`jsonl_reader::conversation_tail`); without it the whole
@@ -333,22 +317,133 @@ pub(super) async fn claude_read_jsonl(state: &AppState, args: &Value) -> RpcResp
     respond("claude_read_jsonl", r)
 }
 
-/// The session browser's enumeration. Without a home the desktop's scan finds
-/// no `~/.claude/projects` and answers `[]`; so does this.
-pub(super) async fn claude_session_list(state: &AppState, args: &Value) -> RpcResponse {
+// What a session did, step by step (`claude_sessions::replay`): the router home's own records,
+// never in a share.
+
+pub(super) async fn session_replay_page(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
-        let project_slug: Option<String> = targ(args, &["projectSlug", "project_slug"])?;
-        let Some(root) = state.home.as_deref().map(projects_root_in) else {
-            return Ok(Vec::new());
-        };
-        tokio::task::spawn_blocking(move || {
-            claude_sessions::enumerate_sessions(&root, project_slug.as_deref(), FsReach::Confined)
-        })
-        .await
-        .map_err(|e| format!("join failed: {e}"))
+        let session_id: String = targ(args, &["sessionId", "session_id"])?;
+        let from: u64 = targ(args, &["from"])?;
+        not_in_wsl(args)?;
+        let agent: Option<replay::Agent> = targ(args, &["agent"])?;
+        let root = projects_root(state)?;
+        replay_apart(root, agent, move |place| replay::page(place, &session_id, from)).await
     }
     .await;
-    respond("claude_session_list", r)
+    respond("session_replay_page", r)
+}
+
+pub(super) async fn session_replay_step(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let session_id: String = targ(args, &["sessionId", "session_id"])?;
+        let off: u64 = targ(args, &["off"])?;
+        let part: u32 = targ(args, &["part"])?;
+        let result: Option<u64> = targ(args, &["result"])?;
+        let from: Option<usize> = targ(args, &["from"])?;
+        not_in_wsl(args)?;
+        let agent: Option<replay::Agent> = targ(args, &["agent"])?;
+        let root = projects_root(state)?;
+        let from = from.unwrap_or(0);
+        replay_apart(root, agent, move |place| replay::detail(place, &session_id, off, part, result, from)).await
+    }
+    .await;
+    respond("session_replay_step", r)
+}
+
+pub(super) async fn session_replay_after(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let session_id: String = targ(args, &["sessionId", "session_id"])?;
+        let off: u64 = targ(args, &["off"])?;
+        let part: u32 = targ(args, &["part"])?;
+        let result: u64 = targ(args, &["result"])?;
+        not_in_wsl(args)?;
+        let agent: Option<replay::Agent> = targ(args, &["agent"])?;
+        let root = projects_root(state)?;
+        replay_apart(root, agent, move |place| replay::after(place, &session_id, off, part, result)).await
+    }
+    .await;
+    respond("session_replay_after", r)
+}
+
+pub(super) async fn session_replay_cost(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let session_id: String = targ(args, &["sessionId", "session_id"])?;
+        let db = state.pa_db.as_deref().ok_or("no database")?;
+        super::shared::session_costs::of(db, &session_id).await
+    }
+    .await;
+    respond("session_replay_cost", r)
+}
+
+pub(super) async fn session_replay_search(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let session_id: String = targ(args, &["sessionId", "session_id"])?;
+        let text: String = targ(args, &["text"])?;
+        let from: u64 = targ(args, &["from"])?;
+        not_in_wsl(args)?;
+        let agent: Option<replay::Agent> = targ(args, &["agent"])?;
+        let root = projects_root(state)?;
+        replay_apart(root, agent, move |place| replay::search(place, &session_id, &text, from)).await
+    }
+    .await;
+    respond("session_replay_search", r)
+}
+
+// The list of past sessions (`claude_sessions::past`), likewise.
+
+pub(super) async fn past_sessions_page(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let list: Option<u64> = targ(args, &["list"])?;
+        let from: Option<usize> = targ(args, &["from"])?;
+        let db = state.pa_db.as_deref().ok_or("no database")?;
+        let root = projects_root(state)?;
+        let cache = state.config.data_dir.as_ref();
+        let cache = cache.map(|d| d.join(super::shared::chi::CACHE_DIR));
+        past::page(db, &root, cache.as_deref(), list, from.unwrap_or(0)).await
+    }
+    .await;
+    respond("past_sessions_page", r)
+}
+
+pub(super) async fn past_session_touched(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let session_id: String = targ(args, &["sessionId", "session_id"])?;
+        not_in_wsl(args)?;
+        let db = state.pa_db.as_deref().ok_or("no database")?;
+        past::touched(db, &projects_root(state)?, &session_id, None).await
+    }
+    .await;
+    respond("past_session_touched", r)
+}
+
+/// This server starts nothing in WSL for a page, so there is none for it.
+pub(super) fn past_sessions_wsl() -> RpcResponse {
+    RpcResponse::success(past::wsl::Distros::default())
+}
+
+pub(super) fn past_sessions_look_in_wsl() -> RpcResponse {
+    RpcResponse::error("WSL is only looked into in the app on that computer.".to_string())
+}
+
+/// This server starts nothing in WSL for a page, whoever's it is.
+fn not_in_wsl(args: &Value) -> Result<(), String> {
+    match args.get("wsl") {
+        None | Some(Value::Null) => Ok(()),
+        Some(_) => Err("A session in WSL is only shown in the app on that computer.".into()),
+    }
+}
+
+async fn replay_apart<T: Send + 'static>(
+    root: PathBuf,
+    agent: Option<replay::Agent>,
+    f: impl FnOnce(Place<'_>) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(move || {
+        let place = Place::Here(&root);
+        f(agent.as_ref().map_or(place, |a| Place::Agent(&place, a)))
+    })
+        .await
+        .map_err(|e| format!("join failed: {e}"))?
 }
 
 // ─── Wizard detection / layout ───────────────────────────────────────────────
@@ -1305,26 +1400,6 @@ mod tests {
         let r = &d.router;
         let root = d.projects();
 
-        // claude_list_sessions: both spellings, filter + limit.
-        let all = ok(r, "claude_list_sessions", json!({})).await;
-        let expect =
-            wire(claude_sessions::list_sessions(&root, None, None, FsReach::Follow).unwrap());
-        assert_eq!(all, expect);
-        assert_eq!(sorted_ids(&all, "sessionId"), vec![S1, S2]);
-        // Newest first, camelCase wire.
-        assert_eq!(all[0]["sessionId"], S2);
-        assert_eq!(all[0]["projectDir"], "/proj/two");
-        assert_eq!(all[0]["messageCount"], 2);
-        for args in [
-            json!({ "projectDir": "/proj/one" }),
-            json!({ "project_dir": "/proj/one" }),
-        ] {
-            let one = ok(r, "claude_list_sessions", args).await;
-            assert_eq!(sorted_ids(&one, "sessionId"), vec![S1]);
-        }
-        let limited = ok(r, "claude_list_sessions", json!({ "limit": 1 })).await;
-        assert_eq!(limited.as_array().unwrap().len(), 1);
-
         // claude_read_jsonl: both spellings, the desktop's reader.
         let path = root.join(format!("-proj-one/{S1}.jsonl"));
         let expect = wire(jsonl_reader::read_jsonl(&path).unwrap());
@@ -1345,25 +1420,6 @@ mod tests {
         let e = err(r, "claude_read_jsonl", json!({ "sessionId": EVIL_FILE })).await;
         assert!(e.contains("not found on disk"), "{e}");
 
-        // claude_session_list: both spellings.
-        let browser = ok(r, "claude_session_list", json!({})).await;
-        assert_eq!(
-            browser,
-            wire(claude_sessions::enumerate_sessions(
-                &root,
-                None,
-                FsReach::Follow
-            ))
-        );
-        assert_eq!(sorted_ids(&browser, "session_id"), vec![S1, S2]);
-        for args in [
-            json!({ "projectSlug": "-proj-two" }),
-            json!({ "project_slug": "-proj-two" }),
-        ] {
-            let two = ok(r, "claude_session_list", args).await;
-            assert_eq!(sorted_ids(&two, "session_id"), vec![S2]);
-            assert_eq!(two[0]["title"], format!("title {S2}"));
-        }
     }
 
     /// A session id is never a path, and a log that canonicalizes outside
@@ -1399,14 +1455,12 @@ mod tests {
             let follow =
                 claude_sessions::list_sessions(&root, None, None, FsReach::Follow).unwrap();
             assert_eq!(follow.len(), 4, "the fixture's escapes are real");
-            let listed = ok(r, "claude_list_sessions", json!({})).await;
-            assert_eq!(sorted_ids(&listed, "sessionId"), vec![S1, S2]);
-            let browsed = ok(r, "claude_session_list", json!({})).await;
-            assert_eq!(sorted_ids(&browsed, "session_id"), vec![S1, S2]);
-            assert_eq!(
-                claude_sessions::enumerate_sessions(&root, None, FsReach::Follow).len(),
-                4
-            );
+            let listed =
+                claude_sessions::list_sessions(&root, None, None, FsReach::Confined).unwrap();
+            assert_eq!(sorted_ids(&wire(listed), "sessionId"), vec![S1, S2]);
+            // And so does the list of past sessions.
+            let past = ok(r, "past_sessions_page", json!({})).await;
+            assert_eq!(sorted_ids(&past["rows"], "session"), vec![S1, S2]);
             let merged = ok(r, "chi_list", json!({})).await;
             assert!(!merged.to_string().contains("exfiltrate"), "{merged}");
         }
@@ -1476,7 +1530,7 @@ mod tests {
         let last = merged[1]["last_seen_at"].as_str().unwrap();
         let last = chrono::DateTime::parse_from_rfc3339(last).unwrap();
         let last = last.timestamp_millis();
-        let delete_at = |at| store::note_deleted(cache.path(), S2, at).unwrap();
+        let delete_at = |at| store::note_hidden(cache.path(), S2, at).unwrap();
         // Used well after an earlier deletion: it is theirs to see again.
         delete_at(last - 60_000);
         assert!(listed(cache.path().into()).await);
@@ -1535,7 +1589,7 @@ mod tests {
         // Outside the allowlist / relative / `..`: not scanned, reported in
         // errors[]; a missing root under the allowlist is skipped silently.
         let outside = s(&d.outside.join("proj"));
-        let dotdot = format!("{}/../outside/proj", s(&d.allowed));
+        let dotdot = format!("{}/../outside/proj", crate::test_paths::typed(&d.allowed));
         let missing = s(&d.allowed.join("nope"));
         let got = ok(
             r,
@@ -1601,7 +1655,7 @@ mod tests {
         assert!(e.contains("not under a .claude/ dir"), "{e}");
         let climb = format!(
             "{}/proj/.claude/../../../outside/.claude/secret.md",
-            s(&d.allowed)
+            crate::test_paths::typed(&d.allowed)
         );
         let e = err(r, "claude_config_read_file", json!({ "path": climb })).await;
         assert!(e.contains("`..`"), "{e}");
@@ -1866,13 +1920,12 @@ mod tests {
         let d = daemon_with(false, true);
         let r = &d.router;
         for (cmd, args) in [
-            ("claude_list_sessions", json!({})),
+            ("past_sessions_page", json!({})),
             ("claude_read_jsonl", json!({ "sessionId": S1 })),
         ] {
             let e = err(r, cmd, args).await;
             assert!(e.contains("HOME unset"), "{cmd}: {e}");
         }
-        assert_eq!(ok(r, "claude_session_list", json!({})).await, json!([]));
         assert_eq!(ok(r, "list_claude_projects", json!({})).await, json!([]));
         // The cache rows alone: the desktop's chi_list with no HOME.
         assert_eq!(ok(r, "chi_list", json!({})).await, json!([]));

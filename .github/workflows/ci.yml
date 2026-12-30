@@ -8,7 +8,8 @@ name: CI
 #                tests when TS changed; `cargo check` + the headless
 #                (`--no-default-features` / ikenga-server) build, tests and
 #                link gate when Rust changed.
-#   full tier  — adds `cargo test` and the browser-mode frame e2e. Runs for
+#   full tier  — adds `cargo test`, on Linux and on Windows, and the
+#                browser-mode frame e2e. Runs for
 #                PRs into `main` (release PRs), PRs labelled `ci:full`, the
 #                nightly schedule on `main`, and manual dispatch.
 #
@@ -246,6 +247,60 @@ jobs:
         env:
           IKENGA_CONTRACT_DIR: ${{ github.workspace }}/_siblings/contract
           IKENGA_PKGS_DIR: ${{ github.workspace }}/_siblings/ikenga-pkgs
+        run: cargo test --lib --no-fail-fast
+
+  # The same tests as `rust`, on the system most people use the app on. Until this job, Windows
+  # was only ever compiled, by release.yml. Not required for merging.
+  #
+  # It runs what is in the branch and needs no secret for that, so it gets none: a token that
+  # can read this repository, and not even that is left in the checkout.
+  rust-windows:
+    name: cargo test (Windows)
+    needs: scope
+    if: needs.scope.outputs.full == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      # A smaller test program and cache. A failing test still names its line.
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Checkout shell
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Checkout @ikenga/contract (fixtures)
+        uses: actions/checkout@v6
+        with:
+          repository: ikenga-hq/ikenga-contract
+          path: _siblings/contract
+          persist-credentials: false
+      - name: Checkout ikenga-pkgs (manifest fleet)
+        uses: actions/checkout@v6
+        with:
+          repository: ikenga-hq/ikenga-pkgs
+          path: _siblings/ikenga-pkgs
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      # Saved by `main` only, like the `rust` job's.
+      - name: Cache cargo
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: ci-windows
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: cargo test
+        working-directory: src-tauri
+        env:
+          IKENGA_CONTRACT_DIR: ${{ github.workspace }}\_siblings\contract
+          IKENGA_PKGS_DIR: ${{ github.workspace }}\_siblings\ikenga-pkgs
         run: cargo test --lib --no-fail-fast
 
   # Headless feature set: the `ikenga-desktop` lib without its default

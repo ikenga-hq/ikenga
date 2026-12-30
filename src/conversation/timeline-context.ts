@@ -6,6 +6,8 @@ import type { SessionFile } from './files';
 export interface TimelineShared {
 	sessionId: string;
 	engine: string;
+	/** The engine that has it now runs on a shared key. */
+	sharedKey: boolean;
 	cwd: string | null;
 	openFiles: (files: SessionFile[], index: number) => void;
 	/** What a person opened or closed. Rows far from the screen are not kept

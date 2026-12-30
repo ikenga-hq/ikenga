@@ -48,6 +48,8 @@ describe('push payload → notification', () => {
 		expect(titles.size).toBe(PUSH_KINDS.length);
 		expect(notificationFor({ k: 'permission', r: 'n:1' }).title).toBe('Approval needed in Ikenga');
 		expect(notificationFor({ k: 'permission', r: 'n:1' }).options.requireInteraction).toBe(true);
+		// Something waits for a person: it stays until it is dealt with.
+		expect(notificationFor({ k: 'service_ask', r: 'n:1' }).options.requireInteraction).toBe(true);
 		expect(
 			notificationFor({ k: 'run_failed', r: 'run:x' }).options.requireInteraction
 		).toBeUndefined();

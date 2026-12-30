@@ -48,6 +48,7 @@
 //! | Line endings | Git's own rules (`.gitattributes`, `core.autocrlf`, `core.eol`) |
 //! | Git filter (LFS, ...) | Shown, `lock: filter`: running it is not ours to do |
 //! | Submodule, nested repository | Shown, not touched; a staged submodule move can be unticked |
+//! | Open elsewhere, for nobody else to read (Windows) | A new file: `lock: held`. A tracked one: git can't compare it, so an error names it |
 //! | Written while it is read | Read again; if it goes on, `lock: changing` until it stops |
 //! | Merge, rebase, cherry-pick, revert, conflict | `blocked`: view only |
 //! | Detached HEAD | No commit (it could get lost); the rest works |
@@ -57,6 +58,8 @@ pub mod commit;
 pub mod copies;
 pub mod page_copy;
 mod disk;
+#[cfg(windows)]
+mod held;
 mod parts;
 pub mod history;
 pub mod member_commit;
@@ -64,6 +67,16 @@ pub mod put_version;
 mod read;
 mod write;
 
+#[cfg(test)]
+mod seeing_tests;
+#[cfg(test)]
+mod staging_tests;
+#[cfg(test)]
+mod commit_tests;
+#[cfg(test)]
+mod revert_tests;
+#[cfg(all(test, windows))]
+mod undo_tests;
 #[cfg(all(test, unix))]
 mod tests;
 
@@ -74,7 +87,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use serde::{Deserialize, Serialize};
 
 pub use read::{commits_since, file, show, view};
-pub use write::{restore, revert, stage, start_tracking};
+pub use write::{leave_interrupted, restore, revert, stage, start_tracking};
 
 /// A path check: `Ok` when the path may be touched.
 pub type Check = Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
@@ -192,7 +205,8 @@ pub struct ChangedFile {
     /// Lines can't be shown: `binary` | `large`.
     pub opaque: Option<&'static str>,
     /// Why nothing can be done to it here: `filter` | `submodule` |
-    /// `repository` | `conflict` | `name` | `changing` (being written right now).
+    /// `repository` | `conflict` | `name` | `changing` (being written right now) |
+    /// `held` (another program lets nobody read it) | `link` (on Windows).
     pub lock: Option<&'static str>,
     /// Single parts can be ticked and reverted.
     pub by_part: bool,
@@ -203,7 +217,7 @@ pub struct ChangedFile {
 #[serde(rename_all = "camelCase")]
 pub struct ChangesView {
     /// `ready` | `untracked` (no git here) | `inside` (part of a larger one) |
-    /// `unsupported` (this system: the sandbox is Unix-only).
+    /// `unsupported` (Windows: a network folder, or WSL's) | `noGit` (not installed).
     pub state: &'static str,
     pub branch: Option<String>,
     pub detached: bool,
@@ -213,11 +227,16 @@ pub struct ChangesView {
     pub blocked: Option<&'static str>,
     /// Git knows a name and an email to commit with.
     pub identity: bool,
+    /// A commit runs something of the project's or the person's.
+    pub hooks: bool,
     /// Another git command holds the index.
     pub locked: bool,
     pub files: Vec<ChangedFile>,
     /// Fingerprint of everything staged. A commit must name it.
     pub staged: String,
+    /// A revert broke off in the middle of a file (on Windows).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interrupted: Option<copies::Interrupted>,
     /// A commit is running, or the last one's outcome was not collected yet.
     pub committing: Option<String>,
 }
@@ -308,6 +327,12 @@ pub(super) async fn hold(root: &Path) -> tokio::sync::OwnedMutexGuard<()> {
         .or_default()
         .clone();
     m.lock_owned().await
+}
+
+/// Whether something is being written to this project right now, by this Ikenga.
+pub(super) fn is_busy(root: &Path) -> bool {
+    let all = ROOTS.lock().unwrap_or_else(|e| e.into_inner());
+    all.get(root).is_some_and(|m| m.try_lock().is_err())
 }
 
 /// Turn the outcome of a write into a reply that carries the present state, so

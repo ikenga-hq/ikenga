@@ -55,6 +55,7 @@ pub mod t1_child;
 #[cfg(target_os = "linux")]
 pub mod t1_probe;
 mod tier;
+mod tree;
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -67,6 +68,7 @@ use portable_pty::{Child as PtyProcess, MasterPty, PtySize, SlavePty};
 use serde::{Deserialize, Serialize};
 
 pub use in_process::InProcessExecutor;
+pub use tree::Tree;
 pub use tier::{probe, Capabilities, ExecutorTier, ParseTierError, ProbeStamp, Refusal};
 
 /// A principal's stable id (G-PRINCIPAL §1): an opaque **UUIDv7**, minted once
@@ -356,6 +358,21 @@ pub trait SessionExecutor: Send + Sync {
         spec: SpawnSpec,
         opts: PipedOpts,
     ) -> std::io::Result<tokio::process::Child>;
+
+    /// [`spawn_piped`](Self::spawn_piped), with a handle on it and all it will start.
+    fn spawn_tree(
+        &self,
+        spec: SpawnSpec,
+        opts: PipedOpts,
+    ) -> std::io::Result<(tokio::process::Child, Tree)> {
+        let opts = PipedOpts {
+            new_process_group: true,
+            ..opts
+        };
+        let child = self.spawn_piped(spec, opts)?;
+        let tree = Tree::of(&child)?;
+        Ok((child, tree))
+    }
 
     /// Run `spec` to completion and collect its output, blocking the calling
     /// thread — `std::process::Command::output` behind the seam, for call

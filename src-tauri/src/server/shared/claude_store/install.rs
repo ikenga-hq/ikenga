@@ -75,12 +75,10 @@ fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
-/// A disposable staging path under the system temp dir.
+/// A disposable staging path under the system temp dir. Not named by the time: on Windows two
+/// installs can begin within one tick of its clock.
 fn staging_dir(tag: &str) -> PathBuf {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let nonce = uuid::Uuid::new_v4().simple();
     std::env::temp_dir().join(format!("oba-install-{tag}-{nonce}"))
 }
 
@@ -155,19 +153,48 @@ fn spawn_error_message(
 }
 
 /// Run `spec` to completion through `executor::current()` and collect its
-/// output. The desktop blocks on `spawn_output_blocking` exactly as it always
-/// did; under the daemon policy ([`remote`]) the same executor spawns it as a
+/// output. The desktop gives git a long limit and the rest none; under the daemon policy ([`remote`]) the same executor spawns it as a
 /// piped child with a deadline whose expiry kills the whole process group.
 fn exec_output(spec: SpawnSpec, class: SpawnClass) -> std::io::Result<std::process::Output> {
     match remote::budget(class) {
-        None => crate::executor::current().spawn_output_blocking(spec, OUTPUT_OPTS),
+        // The desktop's own limits are only against waiting for ever: a slow line gets its
+        // time. Git may have opened a window to sign in, which nobody has to have seen.
+        None => match desktop_limit(class) {
+            Some(limit) => remote::run_bounded_anywhere(spec, OUTPUT_OPTS, limit).map_err(|e| {
+                if e.kind() != std::io::ErrorKind::TimedOut {
+                    return e;
+                }
+                std::io::Error::new(
+                    e.kind(),
+                    format!(
+                        "it wasn't done after {} minutes and was stopped. If it asked you to \
+                         sign in, do that with git in a terminal first, then try again.",
+                        limit.as_secs() / 60
+                    ),
+                )
+            }),
+            None => crate::executor::current().spawn_output_blocking(spec, OUTPUT_OPTS),
+        },
         Some(Err(e)) => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, e)),
         Some(Ok(limit)) => remote::run_bounded(spec, OUTPUT_OPTS, limit),
     }
 }
 
+fn desktop_limit(class: SpawnClass) -> Option<std::time::Duration> {
+    let minutes = match class {
+        SpawnClass::LsRemote => 2,
+        SpawnClass::Git => 15,
+        SpawnClass::Npx => return None,
+    };
+    Some(std::time::Duration::from_secs(minutes * 60))
+}
+
 fn run(cmd: &str, args: &[&str], cwd: Option<&Path>) -> Result<std::process::Output, String> {
-    let mut c = SpawnSpec::new(cmd);
+    let program = match cmd {
+        "git" => super::super::git::program_anywhere(),
+        _ => cmd.into(),
+    };
+    let mut c = SpawnSpec::new(program);
     // Daemon policy: the principal's environment minus the host's, before any
     // other `.env()` (a no-op on the desktop).
     remote::apply_env(&mut c);
@@ -803,10 +830,7 @@ fn atomic_write(dest: &Path, bytes: &[u8]) -> Result<(), String> {
         .parent()
         .ok_or_else(|| format!("no parent dir for {}", dest.display()))?;
     std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let nonce = uuid::Uuid::new_v4().simple();
     let tmp = parent.join(format!(".oba-fragment.tmp.{nonce}"));
     std::fs::write(&tmp, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, dest).map_err(|e| {
@@ -2607,6 +2631,12 @@ pub async fn resolve_pkg_requires(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn two_installs_at_once_have_a_folder_each() {
+        let all: std::collections::HashSet<_> = (0..1000).map(|_| staging_dir("git")).collect();
+        assert_eq!(all.len(), 1000);
+    }
+
+    #[test]
     fn spawn_not_found_with_missing_cwd_names_the_cwd_not_the_tool() {
         let missing = std::env::temp_dir().join("ikenga-claude-store-no-such-cwd-wp5");
         let _ = std::fs::remove_dir_all(&missing);
@@ -3502,7 +3532,10 @@ mod tests {
         // a registry.json written before Phase 3 — no fromCatalog / autoUpdate keys
         let raw = format!(
             r#"{{"schemaVersion":1,"entries":[{{"kind":"skill","name":"x","storePath":"{p}","description":null,"modifiedMs":0,"enabledIn":[],"source":"git","url":"u","ref":null,"version":"sha","canonicalPath":"{p}","managed":true,"installedAt":"t","updatedAt":"t"}}]}}"#,
-            p = store.join("skills/x").to_string_lossy()
+            p = store
+                .join("skills/x")
+                .to_string_lossy()
+                .replace('\\', "\\\\")
         );
         std::fs::write(registry::registry_path(&store), raw).unwrap();
         let rf = registry::load(&store);

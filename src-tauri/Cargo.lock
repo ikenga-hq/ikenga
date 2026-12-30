@@ -3152,7 +3152,7 @@ dependencies = [
 
 [[package]]
 name = "ikenga-desktop"
-version = "0.36.0"
+version = "0.45.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -3235,10 +3235,12 @@ dependencies = [
  "tracing-subscriber",
  "trash",
  "unicode-normalization",
+ "unicode-segmentation",
  "ureq 2.12.1",
  "url",
  "uuid",
  "vt100",
+ "webkit2gtk",
  "webview2-com",
  "which",
  "windows-sys 0.60.2",
@@ -3248,7 +3250,7 @@ dependencies = [
 
 [[package]]
 name = "ikenga-server"
-version = "0.36.0"
+version = "0.45.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3256,6 +3258,7 @@ dependencies = [
  "ikenga-desktop",
  "reqwest 0.12.28",
  "serde_json",
+ "sqlx",
  "tokio",
  "tokio-tungstenite",
  "tracing",
@@ -5869,9 +5872,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.45"
+version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d41d731c7d2f962d1ccc364cec258de3c0e93b38c2fb3ba97ac74513048d634"
+checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
  "once_cell",
  "ring",

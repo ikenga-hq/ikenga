@@ -58,6 +58,11 @@ impl Reserved {
         Self { data_dir, files }
     }
 
+    /// The paths as they were given, links in them not followed.
+    pub(crate) fn named(&self) -> Vec<PathBuf> {
+        self.data_dir.iter().chain(&self.files).cloned().collect()
+    }
+
     /// The reserved set resolved now. Taken once per check (or once per
     /// `fs_search` walk), never cached across requests: the data dir may be
     /// created, or re-pointed through a symlink, after the router is built.
@@ -126,6 +131,13 @@ impl Snapshot {
             return Some(DISCOVERY_FILE);
         }
         None
+    }
+
+    /// [`Self::reason`] by the name of `link` alone, never by where it leads: its
+    /// folder has been checked, and an answer must not tell the one from the other.
+    pub(crate) fn link_reason(&self, link: &Path) -> Option<&'static str> {
+        let held = self.files.iter().any(|f| is_file_or_staging(link, f));
+        held.then_some(DISCOVERY_FILE)
     }
 
     /// The cheap per-entry form of [`Self::reason`] for a directory walk
@@ -600,13 +612,30 @@ mod router_tests {
         let d = daemon();
         let r = &d.router;
         // The prefix exists: canonicalized, then refused as the data dir.
-        refused_everywhere(r, &format!("{}/sub/../data/fs_roots.json", s(&d.root))).await;
-        refused_everywhere(r, &format!("{}/sub/../data/x", s(&d.root))).await;
-        // A missing component before the `..`: refused before any walk.
+        refused_everywhere(
+            r,
+            &format!(
+                "{}/sub/../data/fs_roots.json",
+                crate::test_paths::typed(&d.root)
+            ),
+        )
+        .await;
+        refused_everywhere(
+            r,
+            &format!("{}/sub/../data/x", crate::test_paths::typed(&d.root)),
+        )
+        .await;
+        // A missing component before the `..`: refused before any walk. Windows takes both
+        // away before it looks at the disk, so there it is the data dir by name.
+        let why = if cfg!(windows) {
+            INSIDE_DATA_DIR
+        } else {
+            "may not contain `..`"
+        };
         for cmd in ["fs_write", "fs_mkdir"] {
-            let path = format!("{}/nope/../data/z", s(&d.root));
+            let path = format!("{}/nope/../data/z", crate::test_paths::typed(&d.root));
             let e = err(r, cmd, json!({ "path": path, "content": "x" })).await;
-            assert!(e.contains("may not contain `..`"), "{cmd}: {e}");
+            assert!(e.contains(why), "{cmd}: {e}");
         }
         untouched(&d);
     }

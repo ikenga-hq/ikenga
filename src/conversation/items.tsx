@@ -3,6 +3,7 @@
 import {
 	AlertTriangle,
 	Archive,
+	ArrowRightLeft,
 	Bot,
 	Brain,
 	ChevronRight,
@@ -18,15 +19,19 @@ import {
 	SlidersHorizontal,
 	SquarePen,
 	SquareTerminal,
+	Wallet,
 	Wrench,
 } from 'lucide-react';
 import { type ComponentType, memo, type ReactNode, useId } from 'react';
 
+import { serviceOf } from '@/lib/ai-accounts';
+import { SPENDING_LIMIT_CODE } from '@/lib/spending';
 import type { Step, Turn, TurnItem } from './contract';
 import { DiffBody, diffLines } from './diff';
 import { engineName } from './engine-logo';
 import { FileGroup, MiddleCut, SentFiles } from './media';
 import { ReplyText } from './reply';
+import { SeeSpending } from './spending';
 import { clock, duration, exactText, money, shortPath } from './text';
 import { useKept, useTimeline } from './timeline-context';
 
@@ -375,9 +380,12 @@ const CommandCard = memo(function CommandCard({ step }: { step: Step }) {
 const NOTICE_ICONS: Record<string, IconType> = {
 	model_changed: Cpu,
 	mode_changed: SlidersHorizontal,
+	engine_changed: ArrowRightLeft,
 	resumed: RefreshCw,
 	compacted: Archive,
 	rate_limit: AlertTriangle,
+	spending_limit: Wallet,
+	cost_not_counted: Wallet,
 	ask_failed: AlertTriangle,
 	from_terminal: SquareTerminal,
 	terminal_opened: SquareTerminal,
@@ -428,6 +436,7 @@ export const Item = memo(function Item({ item }: { item: TurnItem }) {
 				<div className="tl-say">
 					<Hung icon={Icon} />
 					<span>{item.text}</span>
+					<SeeSpending code={item.code} className="tl-btn ghost" />
 				</div>
 			);
 		}
@@ -547,11 +556,20 @@ interface Failure {
 	calm?: boolean;
 	icon: IconType;
 	action?: 'again' | 'continue';
+	/** Leads to Spending, as a notice with this code does. */
+	code?: string;
 }
+
+const BAD_ACCOUNT = /log ?in|sign ?in|authenticat|unauthorized|api key|\b401\b/i;
 
 /** What went wrong and what to do, in plain words. The engine's own message
  *  is one press away. */
-export function failureOf(end: NonNullable<Turn['end']>, engine: string): Failure | null {
+export function failureOf(
+	end: NonNullable<Turn['end']>,
+	engine: string,
+	/** It runs on the shared key: a limit and a bad key are the owner's then. */
+	sharedKey = false
+): Failure | null {
 	const name = engineName(engine);
 	const raw = end.error ?? '';
 	switch (end.reason) {
@@ -572,15 +590,57 @@ export function failureOf(end: NonNullable<Turn['end']>, engine: string): Failur
 				action: 'continue',
 			};
 		case 'error':
+			if (/access is stopped, so it can.t start/i.test(raw)) {
+				return {
+					title: 'All of this agent’s access is stopped',
+					body: 'It can’t start anything until it is allowed again, under Settings, Access. Nothing above was lost.',
+					calm: true,
+					icon: Pause,
+					action: 'again',
+				};
+			}
+			if (sharedKey && /spending limit is set aside/i.test(raw)) {
+				return {
+					title: 'The rest of a spending limit is in use',
+					body: 'It is set aside for answers that are still being written. Send the message again when they have finished.',
+					calm: true,
+					icon: Wallet,
+					action: 'again',
+					code: SPENDING_LIMIT_CODE,
+				};
+			}
+			if (sharedKey && /reached (?:its|the|your) spending limit/i.test(raw)) {
+				return {
+					title: 'A spending limit stopped this',
+					body: /keeping the limit/i.test(raw)
+						? 'The owner is keeping the limit until next month. Nothing above was lost.'
+						: 'The owner was asked, under Needs you. Once they allow more, send the message again. Nothing above was lost.',
+					calm: true,
+					icon: Wallet,
+					action: 'again',
+					code: SPENDING_LIMIT_CODE,
+				};
+			}
 			if (/usage limit|rate.?limit|hit your limit|quota/i.test(raw)) {
 				return {
 					title: `${name} reached its usage limit`,
-					body: 'Nothing above was lost. Send the message again once the limit resets.',
+					body: 'Nothing above was lost. Send the message again once the limit resets, or continue with another engine from the menu below.',
 					icon: AlertTriangle,
 					action: 'again',
 				};
 			}
-			if (/log ?in|sign ?in|authenticat|unauthorized|api key|\b401\b/i.test(raw)) {
+			if (
+				sharedKey &&
+				(BAD_ACCOUNT.test(raw) || /shared (?:claude|openai|openrouter) key/i.test(raw))
+			) {
+				return {
+					title: 'The shared key can’t be used here now',
+					body: `It may have been stopped or changed, or ${serviceOf(engine)?.name ?? 'the service'} turned it down. Ask the owner, or start a new conversation on your own ${name} sign-in. This one stays on the shared key.`,
+					icon: AlertTriangle,
+					action: 'again',
+				};
+			}
+			if (BAD_ACCOUNT.test(raw)) {
 				return {
 					title: `${name} isn’t signed in`,
 					body: `Sign in to ${name} in a terminal on the computer it runs on, then send the message again.`,
@@ -607,10 +667,10 @@ export const Ending = memo(function Ending({
 	/** Given only for the newest turn, to someone who may send. */
 	onSend: ((text: string, files: NonNullable<Turn['prompt']>['attachments']) => void) | null;
 }) {
-	const { engine } = useTimeline();
+	const { sharedKey, engine } = useTimeline();
 	const [raw, showRaw] = useKept(`raw:${turn.id}`, false);
 	const end = turn.end!;
-	const failure = failureOf(end, engine);
+	const failure = failureOf(end, turn.engine, sharedKey && turn.engine === engine);
 	if (!failure) return <TurnEnd end={end} />;
 	const { prompt } = turn;
 	const Icon = failure.icon;
@@ -624,7 +684,7 @@ export const Ending = memo(function Ending({
 			</h3>
 			<p>{failure.body}</p>
 			{raw && end.error && <pre className="tl-plain">{exactText(end.error)}</pre>}
-			{(again || go || (end.error && !failure.calm)) && (
+			{(again || go || failure.code || (end.error && !failure.calm)) && (
 				<div className="tl-acts">
 					{again && (
 						<button
@@ -644,6 +704,7 @@ export const Ending = memo(function Ending({
 							Continue
 						</button>
 					)}
+					<SeeSpending code={failure.code} className="tl-btn" />
 					{end.error && !failure.calm && (
 						<button
 							type="button"

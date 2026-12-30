@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import type { AuditRow } from './audit-model';
-import { inWords, from, hasWords, who } from './audit-words';
+import { from, hasWords, inWords, who } from './audit-words';
 
 const ME = '01890a5d-ac96-774b-bcce-b302099a8057';
 
@@ -111,6 +111,62 @@ describe('the words of the audit log', () => {
 		expect(from(r).name).toBe('The server’s terminal');
 	});
 
+	it('names whose access was ended or given back', () => {
+		expect(say('person.access_ended', { subjectName: 'tobi' })).toBe(
+			'Ended tobi’s access to this server'
+		);
+		expect(
+			say('person.access_restored', { subjectName: 'tobi', detail: { new_password: true } })
+		).toBe('Brought tobi back to this server, with a new password');
+	});
+
+	it('counts what an ending took away, and names no key', () => {
+		const removed = (detail: AuditRow['detail']) =>
+			say('person.keys_removed', { subjectName: 'tobi', detail });
+		expect(removed({ savedKeys: 2, givenKeys: 1, signIns: ['Claude', 'Codex'] })).toBe(
+			'Removed 3 keys and the sign-ins to Claude and Codex of tobi from this server'
+		);
+		expect(removed({ savedKeys: 1, givenKeys: 0, signIns: [] })).toBe(
+			'Removed 1 key of tobi from this server'
+		);
+		expect(say('person.agents_off', { subjectName: 'tobi', detail: { agents: 2 } })).toBe(
+			'Switched off 2 scheduled agents of tobi'
+		);
+	});
+
+	it('says what was answered about somebody who left', () => {
+		const said = (target: string, item: string, answer: string) =>
+			say('person.leaving_answered', { subjectName: 'tobi', target, detail: { item, answer } });
+		expect(said('OPENAI_API_KEY', 'everyone', 'done')).toBe(
+			'Said that the key OPENAI_API_KEY was replaced after tobi left'
+		);
+		expect(said('GH_TOKEN', 'account', 'done')).toBe(
+			'Said that the key GH_TOKEN was ended after tobi left'
+		);
+		expect(said('GH_TOKEN', 'everyone', 'not_needed')).toBe(
+			'Chose to keep the key GH_TOKEN after tobi left'
+		);
+		expect(said('github', 'service', 'done')).toBe('Said that tobi was removed from GitHub');
+		expect(said('Figma', 'own', 'not_needed')).toBe('Said that tobi had no access to Figma');
+		expect(said('Figma', 'own', 'open')).toBe('Opened Figma again on the list for tobi');
+	});
+
+	it('says how long files are kept, and how much was deleted', () => {
+		const kept = (until: number | null) =>
+			say('person.files_kept', { subjectName: 'tobi', detail: { until } });
+		expect(kept(null)).toBe('Chose to keep tobi’s files until somebody decides');
+		expect(kept(Date.UTC(2031, 2, 14, 12))).toMatch(/^Chose to keep tobi’s files until .*2031/);
+		const gone = row({
+			kind: 'person.files_deleted',
+			subjectName: 'tobi',
+			detail: { files: 1, bytes: 2048, projects: 2 },
+		});
+		expect(inWords(gone)).toEqual({
+			what: 'Had tobi’s files deleted for good',
+			about: '1 file, 2.0 KB',
+		});
+	});
+
 	it('says what a pairing gave, from the level that is stored', () => {
 		expect(say('pair.allowed', { target: 'Pixel 9', detail: { tier: 'approve' } })).toBe(
 			'Paired Pixel 9. It may watch, instruct and answer'
@@ -121,6 +177,73 @@ describe('the words of the audit log', () => {
 		expect(say('pair.failed', { detail: { reason: 'wrong_code' } })).toBe(
 			'A wrong pairing code was typed'
 		);
+	});
+
+	it('says whose spending limit changed, and what a request got', () => {
+		const limit = (detail: object, more = {}) =>
+			say('spending.limit_changed', { detail: detail as never, ...more });
+		expect(limit({ scope: 'agent', everyone: true, from: 'default', to: 25 })).toBe(
+			'Set the spending limit for each agent to $25 a month'
+		);
+		expect(limit({ scope: 'agent', to: 'none' }, { target: 'nightly', subjectName: 'ada' })).toBe(
+			'Took away the spending limit for nightly'
+		);
+		expect(limit({ scope: 'person', to: 'default' }, { subjectName: 'ada' })).toBe(
+			'Put ada back on the default spending limit'
+		);
+		const answer = (detail: object) =>
+			say('spending.answered', { target: 'nightly', detail: detail as never });
+		expect(answer({ scope: 'agent', answer: 'allowed', extra_usd: 12.5 })).toBe(
+			'Let nightly spend $12.50 more for the month'
+		);
+		expect(answer({ scope: 'agent', answer: 'stays', extra_usd: null })).toBe(
+			'Kept nightly stopped at the spending limit'
+		);
+	});
+
+	it('names the shared key by its name and last four', () => {
+		const key = { detail: { name: 'Claude, Kola Studio', last4: '4Q7A' } as never };
+		expect(inWords(row({ kind: 'ai_key.shared', ...key }))).toEqual({
+			what: 'Shared a Claude key',
+			about: 'Claude, Kola Studio, which ends in 4Q7A',
+		});
+		expect(inWords(row({ kind: 'ai_key.stopped', target: 'Team key' })).about).toBe('Team key');
+		const of = (provider: string) => ({ detail: { provider, last4: '7TXD' } as never });
+		expect(inWords(row({ kind: 'ai_key.shared', ...of('openai') })).what).toBe(
+			'Shared an OpenAI key'
+		);
+		expect(inWords(row({ kind: 'ai_key.replaced', ...of('openrouter') })).what).toBe(
+			'Replaced the shared OpenRouter key'
+		);
+	});
+
+	it('says what somebody can do on GitHub, before and after', () => {
+		const look = { level: 'look', repos: ['kola-studio/kola-web'], ends_at: null };
+		const use = { level: 'use', repos: null, ends_at: null, ask_before_deleting: true };
+		const of = (kind: string, detail: object, target: string | null = '@scout') =>
+			inWords(row({ kind, target, detail: detail as never }));
+		expect(of('service.access_given', { before: null, after: look })).toEqual({
+			what: 'Gave @scout access to GitHub',
+			about: 'Look, in kola-studio/kola-web',
+		});
+		expect(of('service.access_changed', { before: look, after: use }).about).toBe(
+			'Now: Use, in every project, asks before deleting. Was: Look, in kola-studio/kola-web'
+		);
+		expect(
+			of('service.access_ended', { always: 'merge pull requests', repo: 'kola-studio/kola-web' })
+		).toEqual({
+			what: '@scout has to ask again on GitHub',
+			about: 'To merge pull requests, in kola-studio/kola-web',
+		});
+		expect(
+			of('service.answered', { kind: 'use', answer: 'once', action: 'merge pull request #212' })
+				.what
+		).toBe('Let @scout merge pull request #212, once');
+		expect(of('service.answered', { kind: 'access', answer: 'deny' }).what).toBe(
+			'Didn’t give @scout the access they asked for on GitHub'
+		);
+		// Details that aren't what they should be are left out, not guessed at.
+		expect(of('service.access_given', { after: { level: 'admin' } }).about).toBeUndefined();
 	});
 
 	it('says people, roles and invites without inventing the file', () => {
@@ -194,6 +317,57 @@ describe('the words of the audit log', () => {
 		expect(
 			inWords(row({ kind: 'dispatch.sent', target: 'pty · 3', detail: { cmd: 'terminal_say' } }))
 		).toEqual({ what: 'Sent a message to a terminal', about: undefined });
+	});
+
+	it('says how a saved key was given out, and to which package', () => {
+		const key = (kind: string, detail: Record<string, unknown>, target = 'RESEND_API_KEY') =>
+			inWords(row({ kind, via: 'operator', target, detail }));
+		const pkg = 'com.example.mail';
+		expect(key('key.used', { how: 'call', package: pkg, site: 'api.example.com' })).toEqual({
+			what: 'Added RESEND_API_KEY to a request to api.example.com',
+			about: pkg,
+		});
+		expect(key('key.used', { how: 'start', package: pkg })).toEqual({
+			what: 'Gave RESEND_API_KEY to a package when it started',
+			about: pkg,
+		});
+		// Which agent it was isn't known, so it isn't said.
+		expect(key('key.used', { how: 'program' }).what).toBe(
+			'Gave RESEND_API_KEY to a program that asked for it'
+		);
+		expect(key('key.used', { how: 'backup', count: 1 }, 'backup').what).toBe(
+			'Put 1 saved key in a backup'
+		);
+		expect(key('key.saved', { how: 'app' }).what).toBe('Saved RESEND_API_KEY');
+		expect(key('key.saved', { how: 'restore', count: 3 }, 'backup').what).toBe(
+			'Brought back 3 saved keys from a backup'
+		);
+		expect(key('key.removed', { how: 'program' }).what).toBe(
+			'Removed RESEND_API_KEY, as a program asked'
+		);
+	});
+
+	it('says whose Ikenga a key set on the server went to, and what changed there', () => {
+		const on = (kind: string, how: string, scope = 'account') =>
+			say(kind, { target: 'FAL_KEY', subjectName: 'maya', detail: { scope, how } });
+		expect(on('key.used', 'start')).toBe('Gave FAL_KEY to maya’s Ikenga when it started');
+		expect(on('key.list_changed', 'added')).toBe('FAL_KEY is now set for maya');
+		expect(on('key.list_changed', 'removed')).toBe('FAL_KEY is no longer set for maya');
+		expect(on('key.list_changed', 'added', 'everyone')).toBe('FAL_KEY is now set for everyone');
+	});
+
+	it('has words for every way Rust can say a key was used or changed', () => {
+		const rs = readFileSync('src-tauri/src/access/audit/keys.rs', 'utf8');
+		const ways = (name: string) => {
+			const from = rs.indexOf(`const ${name}`);
+			return [...rs.slice(from, rs.indexOf('];', from)).matchAll(/"([a-z]+)"/g)].map((m) => m[1]);
+		};
+		const used = ways('USED_HOW');
+		expect(used.length).toBeGreaterThan(5);
+		const said = used.map((how) => say('key.used', { target: 'K', detail: { how } }));
+		expect(new Set(said).size).toBe(used.length);
+		expect(said).not.toContain('Used K');
+		expect(ways('CHANGED_HOW')).toEqual(['app', 'program', 'restore']);
 	});
 
 	it('says that a change to a sending key failed', () => {

@@ -614,7 +614,12 @@ pub fn entitled(
     if s.vapid_key_id != key_id {
         return false;
     }
-    if kind != PushKind::Test && !s.kinds.contains(&kind) {
+    let selected = match kind {
+        PushKind::Test => true,
+        PushKind::Spending | PushKind::ServiceAsk => s.kinds.contains(&PushKind::Permission),
+        _ => s.kinds.contains(&kind),
+    };
+    if !selected {
         return false;
     }
     // T1: the account must exist and be enabled, whatever the credential —
@@ -664,6 +669,8 @@ pub fn entitled(
         | PushKind::RunFailed
         | PushKind::RunCancelled
         | PushKind::Invite
+        | PushKind::Spending
+        | PushKind::ServiceAsk
         | PushKind::Test => true,
     }
 }

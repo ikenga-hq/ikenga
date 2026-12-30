@@ -71,6 +71,8 @@ export interface Turn {
 		clientId: string | null;
 	} | null;
 	items: TurnItem[];
+	/** Who had the conversation then. */
+	engine: string;
 	startedAt: number;
 	/** `null` while it runs. */
 	end: {
@@ -193,6 +195,8 @@ export interface SessionActions {
 	decide(ask: Ask, allow: boolean): Promise<void>;
 	answer(question: Question, answers: Answers): void;
 	setModel(model: string): void;
+	/** Go on with another engine; `null`: its default model. */
+	switchEngine(engine: string, model: string | null): void;
 	setMode(mode: string): void;
 	rename(title: string): Promise<void>;
 	archive(archived: boolean): Promise<void>;
@@ -219,6 +223,10 @@ export interface ConversationProps {
 	/** Show the terminal a conversation is in. Without it, this device has no
 	 *  terminals, and moving to one isn't offered. */
 	onShowTerminal?: (terminal: SessionTerminal, session: SessionRow) => void;
+	/** Open the Spending page. Without it, a limit is only said in words. */
+	onShowSpending?: () => void;
+	/** Show what was done in it, step by step. Without it that isn't offered. */
+	onReplay?: () => void;
 	/** It was deleted, or is not there: leave. */
 	onGone?: () => void;
 }
@@ -227,6 +235,7 @@ export interface NewConversationProps {
 	touch?: boolean;
 	projectId?: string | null;
 	onCreated: (sessionId: string) => void;
+	onShowSpending?: () => void;
 	onCancel?: () => void;
 }
 

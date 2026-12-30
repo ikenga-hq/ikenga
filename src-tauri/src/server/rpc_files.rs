@@ -93,7 +93,13 @@ pub(super) async fn fs_read(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
         let path: String = targ(args, &["path"])?;
         state.path_guard.ready()?;
-        shared_fs::read(&read_resolver(state), &path).await
+        let fetch = args.get("fetch").and_then(Value::as_bool).unwrap_or(false);
+        let file = shared_fs::read(&read_resolver(state), &path, fetch).await?;
+        // Asked for by the browser of now; one from before gets the list of numbers.
+        if args.get("base64").and_then(Value::as_bool) == Some(true) {
+            return Ok(file.with_base64());
+        }
+        serde_json::to_value(file).map_err(|e| e.to_string())
     }
     .await;
     // Over the preview cap: a typed refusal (`error_data.code`), so the viewers can
@@ -169,6 +175,16 @@ pub(super) async fn fs_write(state: &AppState, args: &Value) -> RpcResponse {
     respond("fs_write", r)
 }
 
+/// What must not lose the link it is reached through: the daemon's home and the folders
+/// of the projects, as they are written down.
+async fn folders_in_use(state: &AppState) -> Vec<PathBuf> {
+    let mut folders: Vec<PathBuf> = state.home.iter().cloned().collect();
+    if let Some(db) = &state.pa_db {
+        folders.extend(crate::viewer_guard::named_project_roots(db).await);
+    }
+    folders
+}
+
 /// `fs_trash`. Move target to the per-principal trash directory inside the data dir.
 pub(super) async fn fs_trash(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
@@ -188,6 +204,13 @@ pub(super) async fn fs_trash(state: &AppState, args: &Value) -> RpcResponse {
             .any(|c| matches!(c, std::path::Component::ParentDir))
         {
             return Err("path may not contain `..`".to_string());
+        }
+
+        // A link goes itself, whatever it leads to.
+        let mut folders = folders_in_use(state).await;
+        folders.push(trash_dir.clone());
+        if let Some(link) = state.path_guard.resolve_link(&path, &folders)? {
+            return shared_fs::trash(&link, &trash_dir).await;
         }
 
         // Deep resolve with allowlist and reserved check
@@ -246,7 +269,7 @@ pub(super) async fn fs_list(state: &AppState, args: &Value) -> RpcResponse {
             return Err("fs_list: `glob` is not served by the headless daemon yet".to_string());
         }
         state.path_guard.ready()?;
-        shared_fs::list(&resolver(state), &dir).await
+        shared_fs::list(&resolver(state), &dir, !state.path_guard.is_share()).await
     }
     .await;
     respond("fs_list", r)
@@ -340,6 +363,58 @@ pub(super) async fn fs_search(state: &AppState, args: &Value) -> RpcResponse {
     respond("fs_search", r)
 }
 
+/// Which files hold a text (`shared::fs_text`). The folders go through the guard
+/// like those of [`fs_search`], and so does every file before it is opened: a
+/// member finds only what they can open. Not for a share of one file, whose guard
+/// admits no folder.
+pub(super) async fn fs_search_text(
+    state: &AppState,
+    ctx: Option<&crate::access::AccessCtx>,
+    args: &Value,
+) -> RpcResponse {
+    use super::shared::fs_text::{Query, Who};
+    let r = async {
+        let query = Query {
+            roots: targ(args, &["roots"])?,
+            text: targ(args, &["query"])?,
+            show_hidden: targ(args, &["showHidden", "show_hidden"])?,
+            show_ignored: targ(args, &["showIgnored", "show_ignored"])?,
+        };
+        state.path_guard.ready()?;
+        let who = match ctx.filter(|c| c.share.is_some() || c.share_headers) {
+            // One who can't be told apart shares a place with the others like that.
+            Some(c) => Who::Guest(
+                c.share
+                    .as_ref()
+                    .and_then(|s| s.member_principal_id.clone())
+                    .unwrap_or_default(),
+            ),
+            None => Who::Owner,
+        };
+        let reserved = state.path_guard.reserved_snapshot();
+        let guard = state.path_guard.clone();
+        state
+            .text_searches
+            .run(
+                who,
+                query,
+                resolver(state),
+                move |file| guard.resolve(&file.to_string_lossy()).is_ok_and(|r| r == file),
+                move |entry| {
+                    let dir_meta = entry
+                        .file_type()
+                        .is_ok_and(|t| t.is_dir())
+                        .then(|| entry.metadata().ok())
+                        .flatten();
+                    reserved.skips_entry(&entry.path(), dir_meta.as_ref())
+                },
+            )
+            .await
+    }
+    .await;
+    respond("fs_search_text", r)
+}
+
 /// Every end is resolved through the allowlist; `toName` is a bare basename
 /// and the optional `toDir` makes it a move into that folder.
 pub(super) async fn fs_rename(state: &AppState, args: &Value) -> RpcResponse {
@@ -348,7 +423,12 @@ pub(super) async fn fs_rename(state: &AppState, args: &Value) -> RpcResponse {
         let to_name: String = targ(args, &["toName", "to_name"])?;
         let to_dir: Option<String> = targ(args, &["toDir", "to_dir"])?;
         state.path_guard.ready()?;
-        shared_fs::rename(&resolver(state), &from, &to_name, to_dir.as_deref()).await
+        let folders = folders_in_use(state).await;
+        let entry = |p: &str| match state.path_guard.resolve_link(p, &folders)? {
+            Some(link) => Ok(link),
+            None => state.path_guard.resolve(p),
+        };
+        shared_fs::rename(&resolver(state), &entry, &from, &to_name, to_dir.as_deref()).await
     }
     .await;
     respond("fs_rename", r)
@@ -525,9 +605,17 @@ pub(super) fn actions(state: &AppState) -> Result<&ActionsManager, String> {
 pub(super) async fn actions_read_files(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
         let project_id: Option<String> = targ(args, &["projectId", "project_id"])?;
-        actions(state)?.read_files(project_id.as_deref()).await
+        let mut files = actions(state)?.read_files(project_id.as_deref()).await?;
+        if state.path_guard.is_share() {
+            // There are no personal ones in a share, and so no place for them.
+            files.personal.actions.path.clear();
+            files.personal.keybindings.path.clear();
+            files.trust_error = files.trust_error.map(|e| state.told_in_share(e));
+        }
+        Ok(files)
     }
-    .await;
+    .await
+    .map_err(|e: String| state.told_in_share(e));
     respond("actions_read_files", r)
 }
 
@@ -583,7 +671,8 @@ pub(super) async fn actions_trust_status(state: &AppState, args: &Value) -> RpcR
         let project_id: Option<String> = targ(args, &["projectId", "project_id"])?;
         actions(state)?.trust_status(project_id.as_deref()).await
     }
-    .await;
+    .await
+    .map_err(|e| state.told_in_share(e));
     respond("actions_trust_status", r)
 }
 
@@ -1368,6 +1457,7 @@ mod tests {
             &d.allowed.join("escape-file"),
         );
         symlink(&d.allowed.join("gone"), &d.allowed.join("dangling"));
+        symlink(&d.outside.join("gone"), &d.allowed.join("escape-gone"));
 
         let listed = ok(r, "fs_list", json!({ "dir": s(&d.allowed) })).await;
         let get = |name: &str| {
@@ -1388,6 +1478,16 @@ mod tests {
         assert_eq!(get("escape-file")["isDir"], false);
         // A dangling link is still listed, as a link.
         assert_eq!(get("dangling")["isDir"], false);
+        assert_eq!(get("dangling")["broken"], true);
+        for other in [
+            "inside-link",
+            "escape-dir",
+            "escape-file",
+            "escape-gone",
+            "real.txt",
+        ] {
+            assert!(get(other).get("broken").is_none(), "{other}");
+        }
     }
 
     #[tokio::test]
@@ -1585,25 +1685,163 @@ mod tests {
         let e = err(
             &d.router,
             "fs_trash",
-            json!({ "path": format!("{}/../outside/file.txt", s(&d.allowed)) }),
+            json!({ "path": format!("{}/../outside/file.txt", crate::test_paths::typed(&d.allowed)) }),
         )
         .await;
         assert!(e.contains("may not contain `..`"), "{e}");
     }
 
+    /// A folder to try links in: `file` and `dir/in.txt` beside them, one outside.
+    #[cfg(unix)]
+    fn with_links(d: &Daemon) -> Vec<(&'static str, PathBuf)> {
+        std::fs::write(d.allowed.join("file"), "file").unwrap();
+        std::fs::create_dir(d.allowed.join("dir")).unwrap();
+        std::fs::write(d.allowed.join("dir/in.txt"), "in").unwrap();
+        std::fs::write(d.outside.join("secret"), "secret").unwrap();
+        let links = vec![
+            ("to-file", d.allowed.join("file")),
+            ("to-dir", d.allowed.join("dir")),
+            ("relative", PathBuf::from("dir/in.txt")),
+            ("way-out", d.outside.join("secret")),
+            ("way-out-dir", d.outside.clone()),
+            ("broken", d.allowed.join("gone")),
+            ("broken-out", d.outside.join("gone")),
+        ];
+        for (name, to) in &links {
+            symlink(to, &d.allowed.join(name));
+        }
+        links
+    }
+
+    /// Nothing that the links lead to was touched.
+    #[cfg(unix)]
+    fn assert_whole(d: &Daemon) {
+        let read = |p: PathBuf| std::fs::read_to_string(p).unwrap();
+        assert_eq!(read(d.allowed.join("file")), "file");
+        assert_eq!(read(d.allowed.join("dir/in.txt")), "in");
+        assert_eq!(read(d.outside.join("secret")), "secret");
+        assert!(!d.outside.join("gone").exists() && !d.allowed.join("gone").exists());
+    }
+
     #[cfg(unix)]
     #[tokio::test]
-    async fn fs_trash_refuses_symlink_to_outside() {
+    async fn trash_takes_a_link_and_not_what_it_leads_to() {
         let d = daemon();
-        let secret = d.outside.join("secret.txt");
-        std::fs::write(&secret, b"sensitive").unwrap();
+        for (name, to) in with_links(&d) {
+            let link = d.allowed.join(name);
+            // `link/` is the link too.
+            let asked = if name == "to-dir" { format!("{}/", s(&link)) } else { s(&link) };
+            ok(&d.router, "fs_trash", json!({ "path": asked })).await;
+            assert!(link.symlink_metadata().is_err(), "{name}");
+            assert_whole(&d);
+            let trashed = std::fs::read_dir(d.data.join("trash"))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| s(p).ends_with(&format!("_{name}")))
+                .unwrap_or_else(|| panic!("{name} isn't in the trash"));
+            assert_eq!(std::fs::read_link(&trashed).unwrap(), to, "{name}");
+            let meta = std::fs::read_to_string(format!("{}.meta.json", s(&trashed))).unwrap();
+            let meta: Value = serde_json::from_str(&meta).unwrap();
+            assert_eq!(meta["original_path"], s(&link), "{name}");
+        }
+    }
 
-        let link = d.allowed.join("escape_link");
-        std::os::unix::fs::symlink(&secret, &link).unwrap();
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rename_and_move_take_a_link_and_not_what_it_leads_to() {
+        let d = daemon();
+        std::fs::create_dir(d.allowed.join("sub")).unwrap();
+        for (name, to) in with_links(&d) {
+            let (new, sub) = (format!("{name}-new"), d.allowed.join("sub"));
+            let args = json!({ "from": s(&d.allowed.join(name)), "toName": new });
+            let at = ok(&d.router, "fs_rename", args).await;
+            assert_eq!(at, s(&d.allowed.join(&new)), "{name}");
+            let args = json!({ "from": at, "toName": name, "toDir": s(&sub) });
+            let at = ok(&d.router, "fs_rename", args).await;
+            assert_eq!(at, s(&sub.join(name)));
+            assert_eq!(std::fs::read_link(sub.join(name)).unwrap(), to, "{name}");
+            assert!(d.allowed.join(&new).symlink_metadata().is_err());
+            assert_whole(&d);
+        }
+        // A link in the way is in the way, wherever it leads: it isn't followed.
+        for taken in ["broken", "way-out-dir"] {
+            let args = json!({ "from": s(&d.allowed.join("file")), "toName": taken, "toDir": s(&d.allowed.join("sub")) });
+            let e = err(&d.router, "fs_rename", args).await;
+            assert!(e.contains("destination exists"), "{taken}: {e}");
+        }
+        assert_whole(&d);
+    }
 
-        let e = err(&d.router, "fs_trash", json!({ "path": s(&link) })).await;
-        assert!(e.contains("outside allowlist"), "{e}");
-        assert!(secret.exists(), "file outside allowlist must remain intact");
+    /// A folder that is worked in and reached through a link: a root of the list, the
+    /// data dir, a project, and a second link on the way to one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_that_a_folder_in_use_is_reached_through_stays() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let root = base.join("root");
+        for dir in ["root/real/work", "root/real/data", "root/real/shop", "root/plain"] {
+            std::fs::create_dir_all(base.join(dir)).unwrap();
+        }
+        symlink(&root.join("real/work"), &root.join("second"));
+        symlink(Path::new("second"), &root.join("work"));
+        symlink(&root.join("real/data"), &root.join("data"));
+        symlink(&root.join("real/shop"), &root.join("shop"));
+        symlink(&root.join("real/shop"), &root.join("other-way"));
+        let file = base.join("fs_roots.json");
+        let listed = json!({ "roots": [s(&root), s(&root.join("work"))] });
+        std::fs::write(&file, listed.to_string()).unwrap();
+        let roots = crate::fs_roots::FsRoots::load(file).unwrap();
+        let db = Arc::new(PaDb::new(base.join("ikenga.db")));
+        let pool = db.ensure_pool().await.unwrap();
+        sqlx::query("INSERT INTO projects (id, display_name, root_path, position, is_default, created_at) VALUES ('shop', 'Shop', ?, 1, 0, 0)")
+            .bind(s(&root.join("shop")))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let router = router_with(
+            config(Some(root.join("data"))),
+            Arc::new(PtyManager::new()),
+            Arc::new(EngineRegistry::new()),
+            Some(db),
+            None,
+            None,
+            PathGuard::roots(Arc::new(roots)),
+        );
+        for link in ["work", "second", "data", "shop"] {
+            let at = s(&root.join(link));
+            for (cmd, args) in [
+                ("fs_trash", json!({ "path": at })),
+                ("fs_rename", json!({ "from": at, "toName": "x" })),
+            ] {
+                let e = err(&router, cmd, args).await;
+                // The data dir has a refusal of its own.
+                let why = if link == "data" { "data directory" } else { "reached through this link" };
+                assert!(e.contains(why), "{cmd} {link}: {e}");
+            }
+            assert!(root.join(link).symlink_metadata().is_ok());
+        }
+        // Another link to the same place is on nobody's way.
+        ok(&router, "fs_trash", json!({ "path": s(&root.join("other-way")) })).await;
+        assert!(root.join("real/shop").is_dir());
+    }
+
+    /// A link in a folder that isn't allowed is refused, though it leads to one that is.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_outside_that_leads_inside_is_refused() {
+        let d = daemon();
+        std::fs::write(d.allowed.join("file"), "file").unwrap();
+        let link = d.outside.join("way-in");
+        symlink(&d.allowed.join("file"), &link);
+        for (cmd, args) in [
+            ("fs_trash", json!({ "path": s(&link) })),
+            ("fs_rename", json!({ "from": s(&link), "toName": "x" })),
+        ] {
+            let e = err(&d.router, cmd, args).await;
+            assert!(e.contains("outside allowlist"), "{cmd}: {e}");
+        }
+        assert!(link.symlink_metadata().is_ok() && d.allowed.join("file").exists());
     }
 
     #[tokio::test]
@@ -1952,12 +2190,17 @@ mod tests {
     async fn pty_spawn_records_the_terminal_id_in_either_spelling() {
         let d = daemon();
         let r = &d.router;
+        let waits = if cfg!(windows) {
+            json!(["cmd"])
+        } else {
+            json!(["/bin/sh", "-c", "sleep 30"])
+        };
         let spawn = |key: &str, id: &str| {
             json!({
                 key: id,
                 "title": "audit",
                 "cwd": s(&d.allowed),
-                "cmd": ["/bin/sh", "-c", "sleep 30"],
+                "cmd": waits,
                 "rows": 24,
                 "cols": 80,
             })
@@ -2014,6 +2257,15 @@ mod tests {
         );
         let small = ok(r, "fs_read", json!({ "path": s(&d.allowed.join("a.txt")) })).await;
         assert_eq!(small["bytes"].as_array().unwrap().len(), 5);
+        // The same bytes and the same print to save over, in the shorter form; and
+        // the limit is the limit there too.
+        let args = json!({ "path": s(&d.allowed.join("a.txt")), "base64": true });
+        let short = ok(r, "fs_read", args).await;
+        assert_eq!(short["bytes64"], "aGVsbG8=");
+        assert!(short.get("bytes").is_none());
+        assert_eq!((&short["mime"], &short["print"]), (&small["mime"], &small["print"]));
+        let res = rpc(r, "fs_read", json!({ "path": s(&big), "base64": true })).await;
+        assert_eq!(res["error_data"]["code"], "preview_too_large", "{res}");
 
         let st = ok(r, "fs_stat", json!({ "path": s(&big) })).await;
         assert_eq!(st["size"], shared_fs::FS_PREVIEW_MAX_BYTES + 1);
@@ -2217,6 +2469,16 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(camel, serde_json::to_value(&direct).unwrap());
+        // Which of them are folders is said too, and only of what matched.
+        std::fs::create_dir_all(a.join("reports/deep")).unwrap();
+        let r2 = ok(
+            r,
+            "fs_search",
+            json!({ "root": s(a), "query": "report", "showHidden": false, "showIgnored": false, "limit": null }),
+        )
+        .await;
+        assert_eq!(r2["folders"], json!([s(&a.join("reports"))]));
+        std::fs::remove_dir_all(a.join("reports")).unwrap();
         let mut hits: Vec<String> = serde_json::from_value(camel["matches"].clone()).unwrap();
         hits.sort();
         assert_eq!(
@@ -2799,7 +3061,12 @@ mod tests {
                 };
                 for e in entries.flatten() {
                     let p = e.path();
-                    out.push(p.strip_prefix(dir).unwrap().to_string_lossy().into_owned());
+                    out.push(
+                        p.strip_prefix(dir)
+                            .unwrap()
+                            .to_string_lossy()
+                            .replace('\\', "/"),
+                    );
                     if e.file_type().unwrap().is_dir() {
                         stack.push(p);
                     }
@@ -4031,6 +4298,8 @@ mod tests {
             }
         }
 
+        // Git status and changes are read in a sandbox that is made for Unix only.
+        #[cfg(unix)]
         #[tokio::test]
         async fn git_status_returns_matching_shape_for_valid_repo() {
             let d = daemon();
@@ -4195,7 +4464,15 @@ mod tests {
 
         std::fs::create_dir_all(d.allowed.join("folder")).unwrap();
         let (status, _, _) = download(&d.router, &s(&d.allowed.join("folder")), false).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+        // Windows won't open a folder at all, so there it is one that isn't found.
+        assert_eq!(
+            status,
+            if cfg!(windows) {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            }
+        );
 
         let (status, _, _) = download(&d.router, "", false).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);

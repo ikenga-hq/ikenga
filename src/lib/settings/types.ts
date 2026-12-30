@@ -100,6 +100,16 @@ export interface SettingsEngines {
 	agentEnvironment: SettingsAgentEnvironment;
 	agentWslDistro: string | null;
 	resumeTerminals: boolean;
+	/** Claude terminals start without the flag that lets them do everything. */
+	claudeTerminalsAsk: boolean;
+	/** The mode of a Claude terminal that asks. `null`: as Claude's own settings say. */
+	claudeTerminalMode: 'default' | 'acceptEdits' | 'auto' | 'plan' | null;
+	/** The mode a new conversation with Claude is offered in, by Claude's own names. */
+	claudeConversationMode: 'default' | 'acceptEdits' | 'auto' | 'plan' | 'bypassPermissions';
+	/** The model where none is chosen: an alias or an id. `null`: Ikenga's pick. */
+	claudeModel: string | null;
+	/** `null`: the model's own. */
+	claudeEffort: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null;
 }
 
 export interface SettingsProjects {
@@ -167,6 +177,11 @@ export interface SettingsFieldValueMap {
 	'engines.agentEnvironment': SettingsAgentEnvironment;
 	'engines.agentWslDistro': string | null;
 	'engines.resumeTerminals': boolean;
+	'engines.claudeTerminalsAsk': boolean;
+	'engines.claudeTerminalMode': SettingsEngines['claudeTerminalMode'];
+	'engines.claudeConversationMode': SettingsEngines['claudeConversationMode'];
+	'engines.claudeModel': string | null;
+	'engines.claudeEffort': SettingsEngines['claudeEffort'];
 	'workspace.userName': string;
 	'workspace.claudeBrowserMode': 'layered' | 'roots';
 	'workspace.claudeWatchEnabled': boolean;
@@ -197,6 +212,11 @@ export interface SettingsFieldValueMap {
 export type SettingsField = keyof SettingsFieldValueMap;
 
 export type SettingsPersonalOnlyField =
+	| 'engines.claudeTerminalsAsk'
+	| 'engines.claudeTerminalMode'
+	| 'engines.claudeConversationMode'
+	| 'engines.claudeModel'
+	| 'engines.claudeEffort'
 	| 'engines.defaultShellId'
 	| 'engines.customShellProfiles'
 	| 'workspace.userName'
@@ -272,6 +292,11 @@ export type SettingsWriteOptions =
 export type SettingsWriteEntry = SettingsWriteOptions;
 
 export const PERSONAL_ONLY_FIELDS = [
+	'engines.claudeTerminalsAsk',
+	'engines.claudeTerminalMode',
+	'engines.claudeConversationMode',
+	'engines.claudeModel',
+	'engines.claudeEffort',
 	'engines.defaultShellId',
 	'engines.customShellProfiles',
 	'workspace.userName',
@@ -308,6 +333,11 @@ export const SETTINGS_DEFAULTS = {
 		agentEnvironment: 'native',
 		agentWslDistro: null,
 		resumeTerminals: true,
+		claudeTerminalsAsk: false,
+		claudeTerminalMode: null,
+		claudeConversationMode: 'default',
+		claudeModel: null,
+		claudeEffort: null,
 	},
 	workspace: {
 		userName: '',

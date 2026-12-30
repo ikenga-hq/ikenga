@@ -10,17 +10,16 @@
 // rather than owning any share-mode logic of its own.
 
 import { Folder } from 'lucide-react';
-
+import { PanelButton } from '@/components/ui/panel-button';
 import { accessSharesList } from '@/lib/access/client';
 import { ROLE_NAMES } from '@/lib/access/words';
 import { projectSetActive } from '@/lib/tauri-cmd';
 import { currentShare, type ShareSelection, setShareMode } from '@/lib/transport';
-
-import { PanelButton } from '@/components/ui/panel-button';
 import { SettingsCard } from '@/shell/settings/section';
 
 import { LoadFailed, PersonRow } from './parts';
 import { markShareLanding } from './share-landing';
+import { readOnlyLine } from './share-session';
 import { useLoaded } from './use-loaded';
 import { day } from './when';
 
@@ -38,6 +37,8 @@ export interface ShareView {
 	artifactPath: string | null;
 	expiresAt: number | null;
 	addedAt: number;
+	/** The owner's access was ended. Absent on older servers. */
+	readOnly?: boolean;
 }
 
 /** The transport's selection for a share. */
@@ -50,6 +51,7 @@ export function selectionOf(v: ShareView): ShareSelection {
 		role: v.role,
 		scope: v.scope,
 		artifactPath: v.artifactPath,
+		readOnly: v.readOnly === true,
 	};
 }
 
@@ -78,10 +80,16 @@ export async function pickOwnProject(
 		return;
 	}
 	setShareMode(null);
+	await openOwnProject(id);
+}
+
+/** Open a project that this page's own list may not hold yet: the reload
+ *  reads everything anew. */
+export async function openOwnProject(id: string): Promise<void> {
 	try {
 		await projectSetActive(id);
 	} catch {
-		// Still leave the share; the reload lands on whatever is active.
+		// The reload lands on whatever is active.
 	}
 	if (typeof window !== 'undefined') window.location.assign('/');
 }
@@ -114,6 +122,7 @@ export function SharedWithYou() {
 						{s.role === 'operator' ? 'an' : 'a'} {ROLE_NAMES[s.role]}
 						{s.scope === 'artifact' && s.artifactPath ? ` on ${s.artifactPath}` : ''}
 						{s.expiresAt ? `, until ${day(s.expiresAt, now)}` : ''}.
+						{s.readOnly && ` ${readOnlyLine(s.ownerUsername)}`}
 					</PersonRow>
 				))}
 			</SettingsCard>

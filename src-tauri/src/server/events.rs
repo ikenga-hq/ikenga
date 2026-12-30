@@ -41,7 +41,10 @@
 //! | `pa-action-paused` / `-committed` / `-retried` / `-rejected` | the `pa_actions_*` arms | the desktop's structs |
 //! | `seats://changed` | every `seats_*` write arm and the queue poller (`server::rpc_seats`) | `SeatsChangedEvent` |
 //! | `hooks://event` | a daemon terminal's claude hooks, the inbox's subset only (`server::term_hooks`) | the desktop's `HookPayload`, minus `tool_output` |
+//! | `hooks://place` | a daemon terminal's claude session began or ended | the desktop's `SessionPlace`: its id and its record's path only |
 //! | `hooks://decision` | `term_hooks_decide`, or a held gate timing out as a deny | `{ requestId, decision }` |
+//! | `ai-accounts://changed` | a shared AI key, or who may use it, changed (`server::spending_channel`) | `{}` |
+//! | `spending://changed` | an amount, a limit or a request changed (`server::spending_channel`) | `{}` |
 //! | `statusline://snapshot` | a daemon terminal's claude statusline (`server::term_hooks`) | the statusline JSON + `ikenga_terminal_id` |
 //!
 //! What the daemon does **not** do that the desktop does: it starts no file
@@ -85,16 +88,22 @@ pub enum Topic {
     /// A daemon terminal's hook events the permission inbox reads (see
     /// `server::term_hooks`): asks, what resolves them, `Notification`.
     HooksEvent,
+    /// Which Claude session began or ended in a daemon terminal, and its record's path.
+    HooksPlace,
     /// A held `PreToolUse` was answered, or timed out as a deny.
     HooksDecision,
     /// A daemon terminal's Claude statusline snapshot (the cost HUD).
     StatuslineSnapshot,
     /// App lock state or config changed (lock, unlock, idle timeout, PIN set/cleared).
     AppLockChanged,
+    /// An amount, a limit or a request changed (no payload).
+    SpendingChanged,
+    /// A shared AI key, or who may use it, changed (no payload).
+    AiAccountsChanged,
 }
 
 impl Topic {
-    pub const ALL: [Topic; 14] = [
+    pub const ALL: [Topic; 17] = [
         Topic::SettingsChanged,
         Topic::ProjectsActiveChanged,
         Topic::ProjectsListChanged,
@@ -106,9 +115,12 @@ impl Topic {
         Topic::PaActionRejected,
         Topic::SeatsChanged,
         Topic::HooksEvent,
+        Topic::HooksPlace,
         Topic::HooksDecision,
         Topic::StatuslineSnapshot,
         Topic::AppLockChanged,
+        Topic::SpendingChanged,
+        Topic::AiAccountsChanged,
     ];
 
     /// The wire name — exactly the desktop's `app.emit` name.
@@ -125,9 +137,12 @@ impl Topic {
             Topic::PaActionRejected => "pa-action-rejected",
             Topic::SeatsChanged => "seats://changed",
             Topic::HooksEvent => "hooks://event",
+            Topic::HooksPlace => "hooks://place",
             Topic::HooksDecision => "hooks://decision",
             Topic::StatuslineSnapshot => "statusline://snapshot",
             Topic::AppLockChanged => "app-lock://changed",
+            Topic::SpendingChanged => super::shared::spending::CHANGED_EVENT,
+            Topic::AiAccountsChanged => super::shared::ai_account::CHANGED_EVENT,
         }
     }
 
@@ -156,7 +171,13 @@ impl Topic {
             Topic::HooksEvent | Topic::HooksDecision | Topic::StatuslineSnapshot => {
                 "pty_terminal_list"
             }
+            // Only for what reads that record: the owner's own, never a share's.
+            Topic::HooksPlace => "session_replay_page",
             Topic::AppLockChanged => "app_lock_unlock",
+            // `spending_overview` and `ai_accounts` need no capability, and a
+            // socket without any gets nothing. A terminal's costs are behind
+            // this one.
+            Topic::SpendingChanged | Topic::AiAccountsChanged => "term_hooks_statusline_snapshot",
         }
     }
 

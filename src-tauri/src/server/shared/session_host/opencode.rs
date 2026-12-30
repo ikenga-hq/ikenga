@@ -21,6 +21,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, watch, Notify};
 
+pub use self::policy::with as config_with;
 use self::policy::{Place, Rules, Verdict};
 use self::wire::{Out, Permission, Translator};
 use super::claude::{engine_path, lock, CLOSE_GRACE, KILL_GRACE, MAX_PICTURE_BYTES};
@@ -31,6 +32,8 @@ use super::files::{self, Attachment};
 use super::terminal::Procs;
 use crate::executor::PipedOpts;
 use crate::server::shared::acp_mode::AcpSessionMode;
+use crate::server::shared::ai_account::Gateway;
+use crate::server::shared::ai_provider::Provider;
 use crate::server::shared::chi_exec::{self, ChiEnv, EngineLaunch, StderrTail, ENGINE_PIPED_OPTS};
 use crate::server::shared::chi_liveness::{probe_pid, PidProbe};
 use crate::server::shared::chi_runner;
@@ -44,7 +47,7 @@ const CALL_WAIT: Duration = Duration::from_secs(30);
 const LISTEN_ARG: &str = "--hostname=127.0.0.1";
 
 const PERMISSION: &str = "OPENCODE_PERMISSION";
-const CONFIG: &str = "OPENCODE_CONFIG_CONTENT";
+pub const CONFIG: &str = "OPENCODE_CONFIG_CONTENT";
 
 const NOT_WAITING: &str = "OpenCode is no longer waiting for this answer";
 const NOT_RUNNING: &str = "OpenCode is no longer running";
@@ -52,6 +55,11 @@ const NOT_RUNNING: &str = "OpenCode is no longer running";
 pub(crate) struct OpenCodeDriver;
 
 impl Driver for OpenCodeDriver {
+    fn provider(&self, model: Option<&str>) -> String {
+        let named = model.and_then(|m| m.split_once('/'));
+        named.map_or("unknown", |(provider, _)| provider).to_string()
+    }
+
     fn name(&self) -> &'static str {
         "OpenCode"
     }
@@ -80,7 +88,7 @@ impl Driver for OpenCodeDriver {
             chi_exec::guard_identity()?;
             let resolver = env.reporting_resolver();
             let launch = chi_exec::resolve_engine("opencode", &resolver, &spec.cwd).await?;
-            let (server, rules) = asking_server(&launch, &spec.cwd).await?;
+            let (server, rules) = asking_server(&launch, &spec).await?;
             let pgid = server.pid;
             match OpenCodeProcess::run(server, rules, spec, &launch, out).await {
                 Ok(engine) => Ok(Box::new(engine) as Box<dyn LiveEngine>),
@@ -96,12 +104,17 @@ impl Driver for OpenCodeDriver {
         &'a self,
         env: &'a ChiEnv,
         cwd: &'a str,
+        shared: bool,
     ) -> BoxFuture<'a, Result<Vec<String>, String>> {
         Box::pin(async move {
             chi_exec::guard_identity()?;
             let launch =
                 chi_exec::resolve_engine("opencode", &env.reporting_resolver(), cwd).await?;
-            let cmd = chi_exec::engine_command(&launch, &["models".to_string()], cwd, true);
+            let mut cmd = chi_exec::engine_command(&launch, &["models".to_string()], cwd, true);
+            if shared {
+                // Those of OpenRouter, which it lists without asking there.
+                Gateway::nowhere(Provider::OpenRouter).set(&mut cmd);
+            }
             let opts = PipedOpts {
                 kill_on_drop: true,
                 ..ENGINE_PIPED_OPTS
@@ -273,10 +286,10 @@ struct Server {
 /// A server that asks before everything, and what the person's rules say.
 /// Agents with rules of their own only show once it runs, so it can take a
 /// second start to include them.
-async fn asking_server(launch: &EngineLaunch, cwd: &str) -> Result<(Server, Rules), String> {
+async fn asking_server(launch: &EngineLaunch, spec: &StartSpec) -> Result<(Server, Rules), String> {
     let mut agents = Vec::new();
     loop {
-        let server = Server::start(launch, cwd, &agents).await?;
+        let server = Server::start(launch, spec, &agents).await?;
         let rules = async {
             let config = server.api.get("/config").await?;
             let list = server.api.get("/agent").await?;
@@ -313,7 +326,12 @@ impl Server {
         let _ = tokio::join!(end_group(self.pid), self.child.wait());
     }
 
-    async fn start(launch: &EngineLaunch, cwd: &str, agents: &[String]) -> Result<Self, String> {
+    async fn start(
+        launch: &EngineLaunch,
+        spec: &StartSpec,
+        agents: &[String],
+    ) -> Result<Self, String> {
+        let cwd = spec.cwd.as_str();
         let args = ["serve", LISTEN_ARG, "--port=0"].map(str::to_string);
         let in_wsl = matches!(launch, EngineLaunch::Wsl { .. });
         let mut cmd = match launch {
@@ -351,6 +369,12 @@ impl Server {
         }
         for (k, v) in vars {
             cmd.env(k, v);
+        }
+        if let Some(gateway) = &spec.gateway {
+            gateway.set(&mut cmd);
+        }
+        if let Some(github) = &spec.github {
+            github.set(&mut cmd);
         }
         // Its own process group, so stopping it reaches the commands it
         // started; killed with this process if that is ever dropped.
@@ -782,6 +806,10 @@ pub(super) async fn message(text: &str, attachments: &[Attachment], in_wsl: bool
 impl LiveEngine for OpenCodeProcess {
     fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    fn path(&self, path: &std::path::Path) -> String {
+        engine_path(path, self.in_wsl)
     }
 
     fn prompt<'a>(

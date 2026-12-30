@@ -18,6 +18,7 @@ use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, watch};
 
+use super::claude_start;
 use super::driver::{
     Driver, DriverCaps, DriverEvent, EventSink, Found, LiveEngine, StartSpec, TerminalStart,
     TurnEnd,
@@ -29,7 +30,10 @@ use crate::server::shared::acp_mode::AcpSessionMode;
 use crate::server::shared::chi_exec::{self, ChiEnv, ENGINE_PIPED_OPTS};
 use crate::server::shared::chi_liveness::{probe_pid, PidProbe};
 use crate::server::shared::chi_runner;
+use crate::server::shared::claude_launch::append_system_prompt_args;
 use crate::server::shared::claude_sessions;
+use crate::server::shared::service_access;
+use crate::server::shared::spending::{claude_goes_elsewhere, Billing};
 
 /// Most of one text field kept in an event. The whole output is in Claude's
 /// own transcript.
@@ -246,6 +250,10 @@ impl Translator {
                             external_id: id.to_string(),
                         });
                     }
+                }
+                if let Some(source) = v.get("apiKeySource").and_then(Value::as_str) {
+                    let billing = Billing::of_claude(source, claude_goes_elsewhere());
+                    out.push(DriverEvent::Billing(billing));
                 }
             }
             Some("compact_boundary") => out.push(DriverEvent::Event(json!({
@@ -551,6 +559,9 @@ fn control_response(v: &Value) -> Vec<DriverEvent> {
     }]
 }
 
+const OUT_OF_BUDGET: &str = "Claude stopped here because the spending limit is close. \
+Send a message to go on with what is left.";
+
 fn turn_ended(v: &Value) -> DriverEvent {
     let subtype = v["subtype"].as_str().unwrap_or_default();
     let failed = v["is_error"].as_bool().unwrap_or(false) || subtype.starts_with("error");
@@ -561,6 +572,8 @@ fn turn_ended(v: &Value) -> DriverEvent {
         .is_some_and(|r| r.starts_with("aborted"));
     let end = if aborted {
         TurnEnd::Interrupted
+    } else if subtype == "error_max_budget_usd" {
+        TurnEnd::Failed(OUT_OF_BUDGET.to_string())
     } else if failed {
         let message = v["result"]
             .as_str()
@@ -634,6 +647,18 @@ impl Driver for ClaudeDriver {
         }
     }
 
+    fn has_budget(&self) -> bool {
+        true
+    }
+
+    fn provider(&self, _model: Option<&str>) -> String {
+        "anthropic".into()
+    }
+
+    fn billing<'a>(&'a self, env: &'a ChiEnv, cwd: &'a str) -> BoxFuture<'a, Billing> {
+        Box::pin(chi_exec::claude_billing(env, cwd))
+    }
+
     fn start<'a>(
         &'a self,
         env: &'a ChiEnv,
@@ -674,7 +699,19 @@ impl Driver for ClaudeDriver {
             if let Some(m) = chi_exec::chi_claude_model(spec.model.as_deref()) {
                 args.extend(["--model".to_string(), m]);
             }
-            let cmd = chi_exec::engine_command(&launch, &args, &spec.cwd, true);
+            if let Some(usd) = spec.max_budget_usd {
+                args.extend(["--max-budget-usd".to_string(), format!("{usd:.4}")]);
+            }
+            let note = spec.github.as_ref().map(|_| service_access::NOTE);
+            args.extend(append_system_prompt_args(note));
+            args.extend(claude_start::effort_args(env));
+            let mut cmd = chi_exec::engine_command(&launch, &args, &spec.cwd, true);
+            if let Some(gateway) = &spec.gateway {
+                gateway.set(&mut cmd);
+            }
+            if let Some(github) = &spec.github {
+                github.set(&mut cmd);
+            }
             // Its own process group, so stopping it reaches the commands it
             // started; killed with this process if that is ever dropped.
             let opts = PipedOpts {
@@ -728,6 +765,7 @@ impl Driver for ClaudeDriver {
             if let Some(m) = chi_exec::chi_claude_model(start.model) {
                 args.extend(["--model".to_string(), m]);
             }
+            args.extend(claude_start::effort_args(env));
             if let Some(path) = start.settings {
                 args.extend(["--settings".to_string(), engine_path(path, in_wsl)]);
             }
@@ -1008,6 +1046,10 @@ fn line_of(v: &Value) -> String {
 impl LiveEngine for ClaudeProcess {
     fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    fn path(&self, path: &Path) -> String {
+        engine_path(path, self.in_wsl)
     }
 
     fn prompt<'a>(

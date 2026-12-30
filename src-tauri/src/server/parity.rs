@@ -56,6 +56,8 @@ const VALID_TAGS: &[&str] = &["WP-19", "WP-18b", "WP-20", "desktop-only-forever"
 ///   shows no server card (it is the machine the person is sitting at).
 /// * `outbox_approvals_status` — whether the box's sender approvals socket is
 ///   live; the shell's Outbox entry asks it. The desktop has no sender socket.
+/// * `spending_sync`: `operator`, called only by the desktop's own Rust task
+///   that carries what its engines cost, never from the front end.
 /// * `server_open_terminals` (WP-P9) — `internal`: the T1 broker asks each
 ///   running child how many terminals an update restart would end.
 /// * `term_hooks_*` (gap audit rank 11) — a daemon terminal's claude hook
@@ -65,12 +67,34 @@ const VALID_TAGS: &[&str] = &["WP-19", "WP-18b", "WP-20", "desktop-only-forever"
 /// * box-files WP-15: the five `access_file_link*` arms manage outside links,
 ///   which exist only on a T1 server (the desktop shows nothing), and
 ///   `file_link_resolve` is `internal` (broker → the creator's own child).
+/// * the `access_people_*` arms end somebody's access to a server, keep what
+///   is left to do after it, hand their projects on, and give the access back.
+///   A desktop has nobody else on it, so it has no such command. The
+///   `handover_*` arms are their `internal` part (broker → the two people's
+///   own children).
 const DAEMON_ONLY_VERBS: &[&str] = &[
     "access_file_link_admin_revoke",
     "access_file_link_create",
     "access_file_link_revoke",
     "access_file_links_admin_list",
     "access_file_links_list",
+    "access_people_end",
+    "access_people_files",
+    "access_people_files_delete",
+    "access_people_files_keep",
+    "access_people_handover",
+    "access_people_handover_cancel",
+    "access_people_handover_keep",
+    "access_people_handover_look",
+    "access_people_handover_start",
+    "access_people_leaving",
+    "access_people_leaving_add",
+    "access_people_leaving_answer",
+    "access_people_leaving_remove",
+    "access_people_list",
+    "access_people_offer_answer",
+    "access_people_offers",
+    "access_people_restore",
     "access_push_config",
     "access_push_list",
     "access_push_subscribe",
@@ -79,6 +103,10 @@ const DAEMON_ONLY_VERBS: &[&str] = &[
     "access_push_update",
     "file_link_resolve",
     "fs_home",
+    "handover_export",
+    "handover_forget",
+    "handover_import",
+    "handover_projects",
     "notifications_record_access",
     "outbox_approvals_status",
     "permission_relay_put",
@@ -89,8 +117,10 @@ const DAEMON_ONLY_VERBS: &[&str] = &[
     "server_health",
     "server_open_terminals",
     "share_project_info",
+    "spending_sync",
     "term_hooks_decide",
     "term_hooks_info",
+    "term_hooks_places",
     "term_hooks_statusline_snapshot",
 ];
 

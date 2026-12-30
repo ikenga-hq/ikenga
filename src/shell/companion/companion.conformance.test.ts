@@ -46,7 +46,7 @@ const BANNED_IMPORTS: RegExp[] = [
 	// Only the state behind them: which there are, and opening one elsewhere.
 	/^@\/shell\/conversations\/(?!(store|open)$)/,
 	/^@\/viewer\/renderers\/markdown/, // in-repo markdown formatter
-	/^@\/terminal\/transcript-replay$/, // replayed transcripts open as pane tabs, never here
+	/^@\/shell\/replay\//, // replayed transcripts open as pane tabs, never here
 	/^@\/chat\//, // the retired chat surface (ADR-019)
 ];
 

@@ -20,6 +20,8 @@ const WHY: Record<SavedCopy['why'], string> = {
 	overtaken: 'Replaced by something newer during a revert',
 	swapped: 'Was in use, before another version took its place',
 	restored: 'Replaced by an earlier version',
+	undo: 'Replaced by an undo that didn’t finish',
+	interrupted: 'Left by a revert that was interrupted',
 };
 
 const DAY_MS = 86_400_000;

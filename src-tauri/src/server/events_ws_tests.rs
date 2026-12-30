@@ -229,6 +229,7 @@ async fn ready_names_every_live_topic_and_never_an_unproduced_one() {
         "pa-action-rejected",
         "seats://changed",
         "hooks://event",
+        "hooks://place",
         "hooks://decision",
         "statusline://snapshot",
     ] {

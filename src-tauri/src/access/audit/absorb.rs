@@ -330,14 +330,30 @@ mod tests {
                 .await
                 .unwrap();
         // plans/pwa added `0003_push` after the absorb; box-files WP-15
-        // added `0004_file_links`.
+        // added `0004_file_links`; spending added `0005_spending`, ending access
+        // `0006_ended_access`, the shared Claude key `0007_shared_ai_key`, the
+        // Access page on a server `0008_agent_lists`, the list for somebody who
+        // left `0009_leaving`, their projects `0010_handovers`,
+        // access to GitHub `0011_services`, a key for each AI service
+        // `0012_more_shared_keys`, stopping an agent `0013_stopped_agents`, the
+        // files of somebody who left `0014_kept_files`.
         assert_eq!(
             applied,
             [
                 "0001_core",
                 "0002_absorb_auth_events",
                 "0003_push",
-                "0004_file_links"
+                "0004_file_links",
+                "0005_spending",
+                "0006_ended_access",
+                "0007_shared_ai_key",
+                "0008_agent_lists",
+                "0009_leaving",
+                "0010_handovers",
+                "0011_services",
+                "0012_more_shared_keys",
+                "0013_stopped_agents",
+                "0014_kept_files",
             ]
         );
 

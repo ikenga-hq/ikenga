@@ -11,6 +11,9 @@ const h = vi.hoisted(() => ({
 	acked: true,
 	onData: null as ((data: string) => void) | null,
 	calls: [] as string[],
+	osc: new Map<number, (data: string) => boolean>(),
+	onCwd: null as ((path: string) => void) | null,
+	updateCwd: vi.fn(),
 	handle: {
 		onInput: vi.fn((data: string) => {
 			h.calls.push(`predict:${data}`);
@@ -49,7 +52,12 @@ vi.mock('@xterm/xterm', () => ({
 		cols = 80;
 		options: Record<string, unknown> = {};
 		unicode = { activeVersion: '6' };
-		parser = { registerOscHandler: () => ({ dispose: () => {} }) };
+		parser = {
+			registerOscHandler: (n: number, fn: (data: string) => boolean) => {
+				h.osc.set(n, fn);
+				return { dispose: () => {} };
+			},
+		};
 		textarea = document.createElement('textarea');
 		element = document.createElement('div');
 		focus() {}
@@ -83,10 +91,13 @@ vi.mock('@xterm/addon-search', () => ({
 }));
 vi.mock('./path-links', () => ({ registerPathLinks: () => ({ dispose: () => {} }) }));
 vi.mock('./osc133', () => ({
-	setupSemanticPrompts: () => ({ dispose: () => {} }),
+	setupSemanticPrompts: (_: unknown, o: { onCwd: (path: string) => void }) => {
+		h.onCwd = o.onCwd;
+		return { dispose: () => {} };
+	},
 }));
 vi.mock('./session-store', () => ({
-	useTerminalStore: { subscribe: () => () => {}, getState: () => ({}) },
+	useTerminalStore: { subscribe: () => () => {}, getState: () => ({ updateCwd: h.updateCwd }) },
 }));
 
 function fakePty() {
@@ -166,5 +177,44 @@ describe('XTermHost local echo', () => {
 		await waitFor(() => expect(pty.writeInput).toHaveBeenCalledWith('b'));
 		await Promise.resolve();
 		expect(h.handle.ackInput).not.toHaveBeenCalled();
+	});
+});
+
+describe('the folder a terminal says it is in', () => {
+	// Each its own: a session keeps its terminal.
+	let n = 0;
+	const start = (cwd: string) => {
+		n += 1;
+		h.updateCwd.mockClear();
+		const pty = { ...fakePty(), cwd, setCwd: vi.fn() };
+		render(<XTermHost pty={pty as any} sessionId={`t${n}`} disableWebgl />);
+		return pty;
+	};
+
+	it('is taken when it is on this computer', () => {
+		const pty = start('C:/p');
+		h.osc.get(7)?.('file://my-pc/C:/p/src');
+		h.onCwd?.('D:\\other');
+		h.onCwd?.('\\\\wsl.localhost\\Ubuntu\\home');
+		const told = ['C:/p/src', 'D:\\other', '\\\\wsl.localhost\\Ubuntu\\home'];
+		expect(pty.setCwd.mock.calls.flat()).toEqual(told);
+		expect(h.updateCwd.mock.calls.map((c) => c[1])).toEqual(told);
+	});
+
+	it('is not looked at on another one, and isn’t kept', () => {
+		const pty = start('C:/p');
+		h.osc.get(7)?.('file:////srv/share');
+		h.osc.get(7)?.('file:///%5C%5Csrv%5Cshare');
+		h.onCwd?.('\\\\srv\\share');
+		h.onCwd?.('//?/UNC/srv/share');
+		expect(pty.setCwd.mock.calls.flat()).toEqual(['', '', '', '']);
+		expect(h.updateCwd).not.toHaveBeenCalled();
+	});
+
+	it('may be on the computer the terminal was started on', () => {
+		const pty = start('\\\\nas\\work');
+		h.onCwd?.('//NAS/work/src');
+		h.onCwd?.('//srv/work');
+		expect(pty.setCwd.mock.calls.flat()).toEqual(['//NAS/work/src', '']);
 	});
 });

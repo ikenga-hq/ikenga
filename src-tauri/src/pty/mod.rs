@@ -42,6 +42,8 @@ use tokio::sync::{mpsc, Notify};
 use uuid::Uuid;
 
 use crate::executor::SpawnSpec;
+use crate::server::shared::ai_account::Gateway;
+use crate::server::shared::service_access::GithubPass;
 
 const CHUNK_SIZE: usize = 8 * 1024;
 const FLUSH_INTERVAL_MS: u64 = 8; // ≈120 Hz
@@ -255,6 +257,10 @@ pub struct SpawnOpts {
     pub env: HashMap<String, String>,
     pub rows: u16,
     pub cols: u16,
+    /// For a run on a shared key (`server::shared::ai_account`).
+    pub gateway: Option<Gateway>,
+    /// Its way to GitHub (`server::shared::service_access`).
+    pub github: Option<GithubPass>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -519,6 +525,12 @@ impl PtyManager {
         let resolved_cwd = shellexpand::full(&opts.cwd)
             .map(|c| c.into_owned())
             .unwrap_or(opts.cwd.clone());
+        // A tab can have been saved with a folder that something printed in it named.
+        crate::path_allow::stays(std::path::Path::new(&resolved_cwd)).map_err(|_| {
+            anyhow::anyhow!(
+                "{resolved_cwd} is on another computer, and none of your projects is there"
+            )
+        })?;
 
         #[cfg(windows)]
         let (exec_bin, exec_args) = resolve_windows_pty_command(&opts.cmd, &resolved_cwd);
@@ -603,6 +615,12 @@ impl PtyManager {
 
         // Shell integration hooks (OSC 133 semantic prompts, WP-08 / T-10)
         shell_integration::inject_shell_integration(&mut builder, &exec_bin, &opts.env);
+        if let Some(gateway) = &opts.gateway {
+            gateway.set(&mut builder);
+        }
+        if let Some(github) = &opts.github {
+            github.set(&mut builder);
+        }
 
         // `openpty` + `slave.spawn_command`, via the executor. `pair` is bound
         // whole so the slave handle lives to the end of this function exactly
@@ -1446,6 +1464,71 @@ mod tests {
 
     /// A steady producer: 60 distinct lines over ~700ms, so output is genuinely
     /// in flight while the attach handshake runs.
+    #[cfg(windows)]
+    fn producer(lines: usize) -> Vec<String> {
+        // This test program again, for the one test below that prints them: PowerShell takes
+        // a second or more to begin, and `cmd` can't wait less than one.
+        vec![
+            std::env::current_exe()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            format!("pty::tests::prints_{lines}_lines"),
+            "--exact".into(),
+            "--ignored".into(),
+            "--nocapture".into(),
+        ]
+    }
+
+    #[cfg(windows)]
+    fn print_lines(lines: usize) {
+        use std::io::Write;
+        // The console itself, whatever stdout was handed down.
+        let mut console = std::fs::File::options()
+            .write(true)
+            .open("CONOUT$")
+            .unwrap();
+        for i in 0..lines {
+            write!(console, "pty-seam-line-{i}\r\n").unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "what `producer` starts, no test of its own"]
+    fn prints_60_lines() {
+        print_lines(60);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "what `producer` starts, no test of its own"]
+    fn prints_40_lines() {
+        print_lines(40);
+    }
+
+    /// Until some of what `producer` prints is there, however long its start takes.
+    async fn some_lines(mgr: &PtyManager, id: &str) {
+        for _ in 0..1000 {
+            let (ring, _) = mgr.read_scrollback(id).expect("session is live");
+            if String::from_utf8_lossy(&ring)
+                .matches("pty-seam-line-")
+                .count()
+                > 5
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let (ring, _) = mgr.read_scrollback(id).unwrap();
+        panic!(
+            "only this was printed: {:?}",
+            String::from_utf8_lossy(&ring)
+        );
+    }
+
+    #[cfg(unix)]
     fn producer(lines: usize) -> Vec<String> {
         vec![
             "/bin/sh".into(),
@@ -1515,10 +1598,16 @@ mod tests {
                 terminal_id: None,
                 title: None,
                 cwd: "/".into(),
-                cmd: vec!["/bin/sh".into(), "-c".into(), "exit 7".into()],
+                cmd: if cfg!(windows) {
+                    vec!["cmd".into(), "/c".into(), "exit 7".into()]
+                } else {
+                    vec!["/bin/sh".into(), "-c".into(), "exit 7".into()]
+                },
                 env: HashMap::new(),
                 rows: 24,
                 cols: 80,
+                gateway: None,
+                github: None,
             })
             .await
             .expect("spawn");
@@ -1573,6 +1662,8 @@ mod tests {
                     env: HashMap::new(),
                     rows: 24,
                     cols: 80,
+                    gateway: None,
+                    github: None,
                 },
                 data,
                 exit,
@@ -1581,7 +1672,7 @@ mod tests {
             .expect("spawn");
 
         // Let real output accumulate so the ring is non-trivial.
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        some_lines(&mgr, &id).await;
         let (direct_snapshot, direct_end) = mgr.read_scrollback(&id).expect("session is live");
         assert!(!direct_snapshot.is_empty());
         assert!(direct_end >= direct_snapshot.len() as u64);
@@ -1663,9 +1754,10 @@ mod tests {
         );
 
         // Byte-exact against the source: every line the shell printed appears
-        // exactly once in the attaching subscriber's view.
+        // exactly once in the attaching subscriber's view. (Windows' console
+        // draws the screen anew as it likes, so there the bytes above decide.)
         let text = String::from_utf8_lossy(&attached).into_owned();
-        for i in 0..60usize {
+        for i in (0..60usize).filter(|_| cfg!(unix)) {
             assert_eq!(
                 text.matches(&format!("pty-seam-line-{i}\r\n")).count(),
                 1,
@@ -1709,6 +1801,8 @@ mod tests {
                     env: HashMap::new(),
                     rows: 24,
                     cols: 80,
+                    gateway: None,
+                    github: None,
                 },
                 data,
                 Box::new(|_| {}),
@@ -1716,7 +1810,7 @@ mod tests {
             .await
             .expect("spawn");
 
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        some_lines(&mgr, &id).await;
         let abandoned = mgr.attach_begin(&id).expect("live");
         tokio::time::sleep(Duration::from_millis(120)).await;
 

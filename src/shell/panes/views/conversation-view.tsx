@@ -2,36 +2,56 @@
 // `src/conversation`; this gives it a place: files beside it, popping out,
 // leaving when it was deleted, and the screen a session is started from.
 
+import { useQuery } from '@tanstack/react-query';
 import { MessageSquareOff } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 
+import { useAccountChoice } from '@/components/ai-accounts/use-account-choice';
 import { Button } from '@/components/ui/button';
 import { FeedbackState } from '@/components/ui/feedback-state';
+import { cn } from '@/components/ui/utils';
 import { Conversation } from '@/conversation/conversation';
+import { engineName } from '@/conversation/engine-logo';
 import { NewConversation } from '@/conversation/new-conversation';
 import { focusMarkerProps } from '@/lib/keymap/context-keys';
 import { usePaneStore } from '@/lib/panes/pane-store';
+import { queryKeys } from '@/lib/query-keys';
 import { useShellStore } from '@/lib/shell/shell-store';
+import { SPENDING_ROUTE } from '@/lib/spending';
+import { type AiAccount, sessionList } from '@/lib/tauri-cmd';
+import { currentShare } from '@/lib/transport';
 import { useIsSurfaceDetached } from '@/lib/window/detached-surfaces';
 import {
 	closeConversation,
 	conversationStarted,
 	conversationSurfaceId,
+	hasConversationTab,
 	openFileBeside,
 	replaceNewSession,
 } from '@/shell/conversations/open';
 import {
+	conversationTitle,
 	lastSessionKind,
 	NEW_CONVERSATION,
 	rememberSessionKind,
 	type SessionKind,
+	STATE_WORD,
 	useConversationsEnabled,
 } from '@/shell/conversations/store';
 import { useConversationSync } from '@/shell/conversations/sync';
 import { showConversationTerminal } from '@/shell/conversations/terminal';
+import { closeReplay, openReplay, useReplayOpen } from '@/shell/replay/kept';
+import { ConversationReplay } from '@/shell/replay/replay';
+import { SELECT } from '@/shell/settings/section';
 import { createClaudeTerminalSession } from '@/terminal/single-terminal';
 
 import { DetachedSurfacePlaceholder } from './detached-placeholder';
+
+/** Beside the conversation, which stays open. */
+const showSpending = () => {
+	const { focusedId, addTab } = usePaneStore.getState();
+	addTab(focusedId, { kind: 'route', path: SPENDING_ROUTE });
+};
 
 export default function ConversationPaneView({
 	paneId,
@@ -44,44 +64,144 @@ export default function ConversationPaneView({
 	const surfaceId = conversationSurfaceId(sessionId);
 	const detached = useIsSurfaceDetached(surfaceId);
 	useConversationSync(enabled && !detached ? sessionId : null);
+	const replaying = useReplayOpen(surfaceId);
+	// Opened again after its tab was closed, it is the conversation.
+	useEffect(
+		() => () => {
+			setTimeout(() => {
+				if (!hasConversationTab(sessionId)) closeReplay(surfaceId);
+			});
+		},
+		[sessionId, surfaceId]
+	);
+	const pane = useRef<HTMLDivElement>(null);
+	const isOne = sessionId !== NEW_CONVERSATION && !detached;
+	// The owner's alone: whom it is shared with can read it, not replay it.
+	const mayReplay = isOne && currentShare() === null;
+	const replay = replaying && mayReplay && (
+		<PaneReplay
+			sessionId={sessionId}
+			onOpenFile={(path) => openFileBeside(paneId, path)}
+			onBack={() => {
+				closeReplay(surfaceId);
+				requestAnimationFrame(() => {
+					const back = pane.current?.querySelector<HTMLElement>(
+						'[data-replay-from], .tl-head button'
+					);
+					back?.focus({ preventScroll: true });
+				});
+			}}
+			backTo={enabled ? 'Conversation' : 'Back'}
+		/>
+	);
 
 	if (!enabled) {
-		return (
-			<FeedbackState
-				variant="empty"
-				fill
-				icon={MessageSquareOff}
-				heading="Conversations are off"
-				body="Nothing was deleted. Turn them on again in Settings to read this one."
-				action={
-					<Button
-						size="sm"
-						onClick={() =>
-							usePaneStore.getState().addTab(paneId, { kind: 'route', path: '/settings/engines?show=workspace.conversations' })
-						}
-					>
-						Open Settings
-					</Button>
-				}
-			/>
+		return replay ? (
+			<div ref={pane} className="h-full min-h-0">
+				{replay}
+			</div>
+		) : (
+			<div ref={pane} className="h-full min-h-0">
+				<FeedbackState
+					variant="empty"
+					fill
+					icon={MessageSquareOff}
+					heading="Conversations are off"
+					body="Nothing was deleted. Turn them on again in Settings to read this one."
+					action={
+						<div className="flex flex-wrap justify-center gap-2">
+							<Button
+								size="sm"
+								onClick={() =>
+									usePaneStore.getState().addTab(paneId, {
+										kind: 'route',
+										path: '/settings/engines?show=workspace.conversations',
+									})
+								}
+							>
+								Open Settings
+							</Button>
+							{mayReplay && (
+								<Button
+									size="sm"
+									variant="outline"
+									data-replay-from
+									onClick={() => openReplay(surfaceId)}
+								>
+									Replay
+								</Button>
+							)}
+						</div>
+					}
+				/>
+			</div>
 		);
 	}
 	if (sessionId === NEW_CONVERSATION) return <NewSession />;
 	if (detached) return <DetachedSurfacePlaceholder surfaceId={surfaceId} noun="conversation" />;
 	return (
-		<div {...focusMarkerProps('conversation')} className="h-full min-h-0">
-			<Conversation
-				sessionId={sessionId}
-				onOpenFiles={(files, index) => {
-					const file = files[index];
-					// Attachments open over the conversation: the file routes, and so
-					// the viewer pane, can't read them.
-					if (file && file.attachmentId === null) openFileBeside(paneId, file.path);
-				}}
-				onShowTerminal={(terminal, session) => showConversationTerminal(terminal, session, paneId)}
-				onGone={() => closeConversation(sessionId)}
-			/>
+		<div ref={pane} {...focusMarkerProps('conversation')} className="relative h-full min-h-0">
+			{/* The conversation stays as it is below, with what is being written. */}
+			{replay && <div className="absolute inset-0 z-[60]">{replay}</div>}
+			<div className="h-full min-h-0" inert={Boolean(replay)}>
+				<Conversation
+					sessionId={sessionId}
+					onReplay={mayReplay ? () => openReplay(surfaceId) : undefined}
+					onOpenFiles={(files, index) => {
+						const file = files[index];
+						// Attachments open over the conversation: the file routes, and so
+						// the viewer pane, can't read them.
+						if (file && file.attachmentId === null) openFileBeside(paneId, file.path);
+					}}
+					onShowTerminal={(terminal, session) =>
+						showConversationTerminal(terminal, session, paneId)
+					}
+					onShowSpending={showSpending}
+					onGone={() => closeConversation(sessionId)}
+				/>
+			</div>
 		</div>
+	);
+}
+
+/** What is known of a conversation comes from the list of them: opening it would do more than look. */
+function PaneReplay({
+	sessionId,
+	onOpenFile,
+	onBack,
+	backTo,
+}: {
+	sessionId: string;
+	onOpenFile: (path: string) => void;
+	onBack: () => void;
+	backTo: string;
+}) {
+	const rows = useQuery({
+		queryKey: queryKeys.replay.conversation(sessionId),
+		queryFn: async () => {
+			const all = await Promise.all(
+				[false, true].map((archived) => sessionList({ archived, limit: 500 }))
+			);
+			return all.flat().find((r) => r.id === sessionId) ?? null;
+		},
+		refetchInterval: 4000,
+	});
+	const row = rows.data ?? null;
+	const live = row !== null && ['starting', 'running', 'needs_you'].includes(row.state);
+	const word = row ? (row.archived_at === null ? STATE_WORD[row.state] : 'archived') : '';
+	return (
+		<ConversationReplay
+			conversation={sessionId}
+			name={row ? conversationTitle(row) : 'Conversation'}
+			cwd={row?.cwd ?? null}
+			model={row?.model ?? null}
+			engine={row ? engineName(row.engine_id) : 'The engine'}
+			state={word.charAt(0).toUpperCase() + word.slice(1)}
+			live={live}
+			follow={row?.archived_at === null}
+			onOpenFile={onOpenFile}
+			views={[{ label: backTo, go: onBack }]}
+		/>
 	);
 }
 
@@ -143,25 +263,63 @@ function NewSession() {
 			    own title is only for screen readers here. */}
 			<div className="min-h-0 flex-1 [&_.cvw-new>header]:sr-only">
 				{kind === 'conversation' ? (
-					<NewConversation projectId={projectId} onCreated={conversationStarted} />
+					<NewConversation
+						projectId={projectId}
+						onCreated={conversationStarted}
+						onShowSpending={showSpending}
+					/>
 				) : (
-					<div className="mx-auto flex max-w-[560px] flex-col items-start gap-3 px-4 py-8">
-						<h2 className="m-0 font-[family-name:var(--font-display)] text-[length:var(--text-h1)] font-medium leading-tight">
-							Claude in a terminal
-						</h2>
-						<p className="m-0 max-w-[52ch] text-sm text-muted-foreground">
-							Opens Claude's own screen in this tab, in the current project's folder.
-						</p>
-						<Button
-							onClick={() =>
-								replaceNewSession({ kind: 'terminal', sessionId: createClaudeTerminalSession() })
-							}
-						>
-							Open terminal
-						</Button>
-					</div>
+					<NewTerminal />
 				)}
 			</div>
+		</div>
+	);
+}
+
+function NewTerminal() {
+	const id = useId();
+	const paid = useAccountChoice('anthropic');
+	return (
+		<div className="mx-auto flex max-w-[560px] flex-col items-start gap-3 px-4 py-8">
+			<h2 className="m-0 font-[family-name:var(--font-display)] text-[length:var(--text-h1)] font-medium leading-tight">
+				Claude in a terminal
+			</h2>
+			<p className="m-0 max-w-[52ch] text-sm text-muted-foreground">
+				Opens Claude's own screen in this tab, in the current project's folder.
+			</p>
+			{paid.offered && (
+				<div className="flex w-full min-w-0 flex-col gap-1">
+					<label htmlFor={id} className="text-xs font-medium text-foreground">
+						Runs on
+					</label>
+					<select
+						id={id}
+						value={paid.account ?? undefined}
+						aria-describedby={`${id}-about`}
+						onChange={(e) => paid.choose(e.target.value as AiAccount)}
+						className={cn(SELECT, 'w-full')}
+					>
+						{paid.options.map((o) => (
+							<option key={o.value} value={o.value}>
+								{o.label}
+							</option>
+						))}
+					</select>
+					<p id={`${id}-about`} role="status" className="m-0 text-xs text-muted-foreground">
+						{paid.about}
+					</p>
+				</div>
+			)}
+			<Button
+				onClick={() =>
+					replaceNewSession({
+						kind: 'terminal',
+						sessionId: createClaudeTerminalSession(paid.account ? { account: paid.account } : {}),
+					})
+				}
+			>
+				Open terminal
+			</Button>
 		</div>
 	);
 }

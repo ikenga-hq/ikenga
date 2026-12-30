@@ -82,6 +82,8 @@ describe('useLucideIcon / PinIcon', () => {
 	beforeEach(async () => {
 		const { resetLucideIconsForTests } = await import('./lucide-icons');
 		resetLucideIconsForTests();
+		// One left over from the test before would settle nothing here.
+		settle = null;
 		// Hold resolution so the placeholder state is observable.
 		resolveIcon.mockImplementation(
 			() =>

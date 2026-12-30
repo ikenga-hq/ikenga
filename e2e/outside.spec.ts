@@ -349,9 +349,8 @@ for (const mode of ['dark', 'light'] as const) {
 					})
 				: route.fallback()
 		);
-		const address = page.getByRole('textbox', { name: 'Address' });
-		await address.fill('/settings/members');
-		await address.press('Enter');
+		// Nobody has to do anything: the app's next request finds out. Typing here
+		// would race it, as the page then covers the field.
 		await expect(
 			page.getByRole('heading', { name: 'You no longer have access to harbour-site' })
 		).toBeVisible({ timeout: MIN });

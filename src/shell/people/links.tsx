@@ -339,6 +339,8 @@ function LinkList({ status, owner }: { status: AccessStatus; owner?: string }) {
 					<p className={HINT}>
 						“Opened” counts every time a link was used. It can’t say who opened it.
 						{ended && mine && ' Links that ended more than 30 days ago aren’t listed.'}
+						{shown.some((l) => l.state === 'paused') &&
+							' A paused link stopped when its owner’s access to this server ended, and doesn’t start again by itself. To share the file again, make a new link.'}
 					</p>
 				)}
 			</div>

@@ -10,6 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::server::shared::settings::scope::{
+    is_elsewhere,
     ikenga_file, read_document_bytes, write_document_bytes_atomic, IkengaDocument,
 };
 use crate::server::shared::settings::SettingsScope;
@@ -96,12 +97,17 @@ pub fn read_raw(path: &Path, ctx: ValidateContext<'_>) -> RawRead {
             }
         }
         Err(error) => RawRead {
-            present: path.exists(),
+            present: !is_elsewhere(path, 2) && path.exists(),
             document: None,
             validation: Validation::default(),
             error: Some(error),
         },
     }
+}
+
+/// The file as it is, after the substrate's link check. `None`: there is none.
+pub fn read_document_bytes_of(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    read_document_bytes(path, ACTIONS_DOCUMENT)
 }
 
 /// Only the parsed documents that validated — used to collect the user

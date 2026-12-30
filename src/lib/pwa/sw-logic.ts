@@ -145,6 +145,7 @@ export const PUSH_KINDS = [
 	'invite',
 	'pairing',
 	'update',
+	'service_ask',
 	'test',
 ] as const;
 
@@ -163,6 +164,7 @@ const PUSH_TITLES: Record<PushWireKind, string> = {
 	invite: 'Someone joined from your invite',
 	pairing: 'A device is asking to pair',
 	update: 'Server update available',
+	service_ask: 'Your answer is needed in Ikenga',
 	test: 'Notifications are on',
 };
 
@@ -175,6 +177,7 @@ const PUSH_ROUTES: Record<PushWireKind, string> = {
 	invite: '/settings/members',
 	pairing: '/settings/devices',
 	update: '/settings/about',
+	service_ask: '/',
 	test: '/settings/notifications',
 };
 
@@ -224,7 +227,7 @@ export function notificationFor(msg: PushMessage | null): PushNotificationSpec {
 		title: PUSH_TITLES[msg.k],
 		options: { ...base, tag: `${msg.k}:${msg.r}`, data: { k: msg.k, r: msg.r } },
 	};
-	if (msg.k === 'permission') {
+	if (msg.k === 'permission' || msg.k === 'service_ask') {
 		spec.options.renotify = true;
 		spec.options.requireInteraction = true;
 	}

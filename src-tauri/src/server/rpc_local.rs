@@ -252,21 +252,48 @@ pub(super) async fn settings_clear_all(state: &AppState) -> RpcResponse {
     respond("settings_clear_all", r)
 }
 
+/// `access::share`'s pre-hook has seen to it that it is the shared one, in project scope.
+fn shared_project(project_id: Option<&str>) -> Result<&str, String> {
+    project_id.ok_or_else(|| "a shared project request must name the shared project".to_string())
+}
+
+async fn read_in_share(
+    state: &AppState,
+    project_id: Option<&str>,
+) -> Result<super::shared::settings::SettingsReadResult, String> {
+    let project = shared_project(project_id)?;
+    settings(state).await?.read_shared(project).await
+}
+
 pub(super) async fn settings_read_file(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
         let scope = opt_str(args, &["scope"])?;
         let scope = SettingsScope::parse(scope.as_deref().unwrap_or("project"))?;
         let project_id = opt_str(args, &["projectId", "project_id"])?;
+        if state.path_guard.is_share() {
+            return read_in_share(state, project_id.as_deref()).await;
+        }
         settings(state)
             .await?
             .read(scope, project_id.as_deref())
             .await
     }
-    .await;
+    .await
+    .map_err(|e| state.told_in_share(e));
     respond("settings_read_file", r)
 }
 
-pub(super) async fn settings_write_field(state: &AppState, args: &Value) -> RpcResponse {
+/// Whether this makes new conversations skip every permission. Whoever may not turn that on
+/// in one (docs/chat/spec.md §5.4) may not make it the usual either.
+fn makes_skipping_usual(field: &str, value: &Value, remove: bool) -> bool {
+    !remove && field == "engines.claudeConversationMode" && value == "bypassPermissions"
+}
+
+pub(super) async fn settings_write_field(
+    state: &AppState,
+    ctx: Option<&crate::access::AccessCtx>,
+    args: &Value,
+) -> RpcResponse {
     let r = async {
         let scope = SettingsScope::parse(&req_str(args, &["scope"])?)?;
         let field = req_str(args, &["field"])?;
@@ -278,12 +305,25 @@ pub(super) async fn settings_write_field(state: &AppState, args: &Value) -> RpcR
             .ok_or_else(|| "`value` is required".to_string())?;
         let project_id = opt_str(args, &["projectId", "project_id"])?;
         let remove = opt_bool(args, &["remove"])?.unwrap_or(false);
+        if makes_skipping_usual(&field, &value, remove)
+            && !super::rpc_sessions::may_skip_everything(ctx)
+        {
+            return Err(super::shared::session_host::not_from_here().to_string());
+        }
+        if state.path_guard.is_share() {
+            let project = shared_project(project_id.as_deref())?;
+            return settings(state)
+                .await?
+                .write_shared_field(project, &field, value, remove)
+                .await;
+        }
         settings(state)
             .await?
             .write_field(scope, project_id.as_deref(), &field, value, remove)
             .await
     }
-    .await;
+    .await
+    .map_err(|e| state.told_in_share(e));
     respond("settings_write_field", r)
 }
 
@@ -327,8 +367,8 @@ pub(super) fn backup_delete(state: &AppState, args: &Value) -> RpcResponse {
 // ─── Pkg settings ────────────────────────────────────────────────────────────
 
 /// Schema from the daemon's `--pkgs-dir` index, values from `pkg_settings`.
-/// An unknown pkg is the desktop's answer: `schema: null` + whatever rows the
-/// table holds for that id — not an error.
+/// An unknown pkg is the desktop's answer: `schema: null` and no values — not
+/// an error. In a share the answer is the package's own defaults.
 ///
 /// The stored rows are those `pkg_settings_set` (`server::rpc_exec`) wrote
 /// to this daemon's `ikenga.db` — under T1, the principal's own — over the
@@ -336,8 +376,11 @@ pub(super) fn backup_delete(state: &AppState, args: &Value) -> RpcResponse {
 pub(super) async fn pkg_settings_get(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
         let pkg_id = req_str(args, &["pkgId", "pkg_id"])?;
-        let db = pa_db(state)?;
         let schema = state.pkg_index.settings_schema(&pkg_id);
+        if state.path_guard.is_share() {
+            return Ok(crate::pkg::settings_values::declared(pkg_id, schema));
+        }
+        let db = pa_db(state)?;
         crate::pkg::settings_values::get(db, pkg_id, schema).await
     }
     .await;
@@ -390,13 +433,18 @@ impl DaemonChi {
         home: Option<PathBuf>,
         limits: super::shared::session_host::Limits,
         terminals: Arc<dyn super::shared::session_host::terminal::Terminals>,
+        // Off where nothing of the account's may be cleared away.
+        tidy: bool,
     ) {
         let env = self.env(db, data_dir, home);
         let seen_before = env.cache_dir.is_dir();
         let host = super::shared::session_host::SessionHost::new(env, limits);
+        let host = host.spending(super::shared::spending::here());
         let host = Arc::new(host.opening(terminals));
         if self.sessions.set(host.clone()).is_ok() {
-            host.keep_tidy();
+            if tidy {
+                host.keep_tidy();
+            }
             if seen_before {
                 tokio::spawn(async move { host.recover().await });
             }
@@ -529,8 +577,7 @@ pub(super) async fn chi_status(state: &AppState, args: &Value) -> RpcResponse {
 }
 
 /// The desktop's `chi_list`: the daemon's `chi_cache` rows merged with
-/// Claude's JSONL sessions (served since WP-19 slice 5b as
-/// `claude_list_sessions`) — `shared::chi::list_merged`, the same core the
+/// Claude's JSONL sessions — `shared::chi::list_merged`, the same core the
 /// desktop command calls. The sessions are read from the router home's
 /// `~/.claude/projects` (the daemon PROCESS's home: single-user seam,
 /// G-PRINCIPAL / WP-20) with `FsReach::Confined`, so a log symlinked out of
@@ -1437,7 +1484,8 @@ mod tests {
         let victim = d.data.join("ikenga.db");
         std::fs::write(&victim, b"x").unwrap();
         let escape = dir.join("..").join("ikenga.db");
-        for path in [escape.to_string_lossy().into_owned(), "/etc/passwd".into()] {
+        let elsewhere = if cfg!(windows) { r"C:\Windows\win.ini" } else { "/etc/passwd" };
+        for path in [escape.to_string_lossy().into_owned(), elsewhere.into()] {
             let e = err(r, "backup_delete", json!({ "path": path })).await;
             assert!(
                 e.contains("refusing to delete file outside backups dir"),
@@ -1528,7 +1576,8 @@ mod tests {
         let snake = ok(r, "pkg_settings_get", json!({ "pkg_id": id })).await;
         assert_eq!(
             snake["values"],
-            json!({ "theme": "light", "count": 3, "extra": { "a": [1] } })
+            json!({ "theme": "light", "count": 3 }),
+            "`extra` isn't declared"
         );
         let direct = settings_values::get(&d.db, id.into(), schema)
             .await

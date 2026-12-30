@@ -77,6 +77,7 @@ const NOT_RECORDED: &[(&str, &[&str])] = &[
             "changes_stage",
             "changes_revert",
             "changes_restore",
+            "changes_leave_interrupted",
             "changes_restore_version",
             "changes_copy_version",
             "changes_start_tracking",

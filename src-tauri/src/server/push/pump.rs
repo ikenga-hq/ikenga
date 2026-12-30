@@ -35,7 +35,12 @@ pub fn accept(principal: PrincipalId, batch: &Batch) -> Vec<PushEvent> {
             let kind = PushKind::parse(&e.k)?;
             if matches!(
                 kind,
-                PushKind::Test | PushKind::Invite | PushKind::Pairing | PushKind::Update
+                PushKind::Test
+                    | PushKind::Invite
+                    | PushKind::Pairing
+                    | PushKind::Update
+                    | PushKind::Spending
+                    | PushKind::ServiceAsk
             ) {
                 return None;
             }

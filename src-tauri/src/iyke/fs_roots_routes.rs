@@ -294,7 +294,7 @@ mod tests {
         let canon = wanted.canonicalize().unwrap();
         assert!(roots.is_allowed(&canon.join("a.html")));
         let prompt = seen.lock().unwrap().clone().unwrap();
-        assert_eq!(prompt.resolved, canon.to_string_lossy());
+        assert_eq!(prompt.resolved, crate::test_paths::typed(&canon));
         assert_eq!(prompt.reason.as_deref(), Some("open the artifacts"));
     }
 

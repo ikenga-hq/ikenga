@@ -100,6 +100,8 @@ mod iyke;
 pub mod notifications;
 #[cfg(feature = "desktop")]
 mod pkg_content;
+#[cfg(test)]
+mod test_paths;
 #[cfg(feature = "desktop")]
 mod viewer_server;
 // Multi-window substrate (plans/multi-window): the G-WINDOW-MODEL contract
@@ -401,6 +403,14 @@ pub fn run() {
                 Err(e) => log::error!("[fs_roots] load failed: {e:#}"),
             }
 
+            // A restore that was cut short is finished or undone first. If that can't be
+            // done there is no database at its place, and going on would make an empty one.
+            let called_off = server::shared::backup_files::go_on(&data_dir);
+            if let Err(e) = server::shared::backup_swap::settle(&data_dir) {
+                commands::backup::end_without_database(&data_dir, &e);
+                return Ok(());
+            }
+
             // One-time rename of the legacy local stores (pa.db → ikenga.db,
             // pa.sqlite → ikenga-terminal.sqlite) BEFORE any pool opens and
             // before the staged-restore swap (which targets ikenga.db).
@@ -413,14 +423,15 @@ pub fn run() {
             );
 
             // If the user staged a backup restore last session, swap pa.db
-            // now — before any pool opens. apply_staged_restore_if_present
-            // also wipes -wal/-shm sidecars so SQLite re-derives them
-            // against the restored snapshot.
-            match commands::backup::apply_staged_restore_if_present(&data_dir) {
-                Ok(true) => log::info!("[backup] staged restore applied this boot"),
-                Ok(false) => {}
-                Err(e) => log::error!("[backup] staged restore failed: {e}"),
-            }
+            // now — before any pool opens.
+            let restore_notice =
+                match commands::backup::apply_staged_restore_if_present(&data_dir, called_off) {
+                    Ok(notice) => notice,
+                    Err(e) => {
+                        commands::backup::end_without_database(&data_dir, &e);
+                        return Ok(());
+                    }
+                };
 
             // Db wrapper points at the same file the plugin manages. Normally
             // "ikenga.db"; falls back to the legacy "pa.db" if the boot-time
@@ -428,6 +439,12 @@ pub fn run() {
             let db_path = data_dir.join(main_db_name);
             let pa_db = Arc::new(PaDb::new(db_path));
             app.manage(pa_db.clone());
+            if let Some(notice) = restore_notice {
+                let db = pa_db.clone();
+                tauri::async_runtime::spawn(async move {
+                    commands::backup::tell(&db, notice).await;
+                });
+            }
 
             // On the boot that first seeds the fs allowlist, project folders
             // outside home are added too (the WP-05 gap, `commands::projects`).
@@ -497,6 +514,9 @@ pub fn run() {
             // WP-02: runtime state for live Chi children.
             app.manage(Arc::new(ChiRuntime::new()));
 
+            // Before the first thing that can run an engine.
+            commands::spending::install(app.handle());
+
             // Conversations (docs/chat/spec.md): the session host on this
             // app's database and data folder.
             commands::sessions::install(app.handle());
@@ -505,11 +525,17 @@ pub fn run() {
             let daemon_info = pty::daemon_client::init_daemon(Some(data_dir.clone()));
             let daemon_state = Arc::new(pty::daemon_client::DaemonState::new(daemon_info));
             app.manage(daemon_state);
+            commands::spending::carry(app.handle());
 
             // Saved copies of what was reverted or restored are kept 60 days.
             tauri::async_runtime::spawn(server::shared::changes::copies::sweep_daily(
                 data_dir.clone(),
             ));
+
+            let costs = pa_db.clone();
+            tauri::async_runtime::spawn(async move {
+                server::shared::session_costs::tidy(&costs).await
+            });
 
             // Phase 1 (projects-first-class): expire-and-delete sweeper for
             // iyke_locks. 30s cadence; cheap.
@@ -740,8 +766,8 @@ pub fn run() {
             // In dev, Vite serves the shell at :1420; in prod the
             // viewer-server's catch-all serves the bundled dist at
             // `viewer_port`. The label "main" matches the capability target
-            // in `capabilities/default.json`; `remote.urls` there grants IPC
-            // trust to both candidate localhost URLs.
+            // in `capabilities/default.json`; `window::own_port` grants it to
+            // this one URL.
             #[cfg(debug_assertions)]
             let window_url = {
                 // Dev loads from Vite (:1420); the viewer-server is still started
@@ -752,10 +778,14 @@ pub fn run() {
             #[cfg(not(debug_assertions))]
             let window_url = format!("http://localhost:{viewer_port}/");
             let url: tauri::Url = window_url.parse().expect("static window URL");
+            if let Err(why) = window::own_port::grant(app.handle(), &url) {
+                window::own_port::say_it_failed(app.handle(), &why);
+                return Ok(());
+            }
             let builder = tauri::WebviewWindowBuilder::new(
                 app.handle(),
                 "main",
-                tauri::WebviewUrl::External(url),
+                tauri::WebviewUrl::External(url.clone()),
             )
             .title("Ikenga")
             .inner_size(1280.0, 800.0)
@@ -794,7 +824,8 @@ pub fn run() {
             let builder = builder
                 .title_bar_style(tauri::TitleBarStyle::Overlay)
                 .hidden_title(true);
-            let main_win = builder.build()?;
+            let main_win = window::stay::stays(builder, app.handle(), &url).build()?;
+            window::stay::stays_built(&main_win, &url);
             let _ = main_win.show();
             let _ = main_win.set_focus();
             let kernel = Arc::new(pkg::Kernel::new(

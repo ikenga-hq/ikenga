@@ -14,6 +14,9 @@ const mocks = vi.hoisted(() => ({
 	seatsList: vi.fn(),
 	navigateFocused: vi.fn(),
 	addTab: vi.fn(),
+	spendingAnswer: vi.fn(),
+	serviceRequest: vi.fn(),
+	serviceAnswer: vi.fn(),
 }));
 
 vi.mock('@/lib/tauri-cmd', async (orig) => ({
@@ -22,6 +25,9 @@ vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	notificationsMarkRead: mocks.notificationsMarkRead,
 	notificationsMuteState: () => Promise.resolve({ muted: [], mutable: [] }),
 	seatsList: mocks.seatsList,
+	spendingAnswer: mocks.spendingAnswer,
+	serviceRequest: mocks.serviceRequest,
+	serviceAnswer: mocks.serviceAnswer,
 	listen: () => Promise.resolve(() => {}),
 }));
 vi.mock('@/lib/access/client', async (orig) => ({
@@ -35,6 +41,7 @@ import { runCommand } from '@/lib/keymap/commands';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { OPEN_NOTIFICATIONS_EVENT } from '@/lib/pwa/deeplink';
 import { orderNeedsYou } from '@/lib/queries/needs-you';
+import { queryClient } from '@/lib/query-client';
 import { useShellStore } from '@/lib/shell/shell-store';
 import type { Project } from '@/lib/tauri-cmd';
 import { resetConversationsForTests } from '@/shell/conversations/store';
@@ -118,6 +125,7 @@ const refresh = () => act(() => client.invalidateQueries({ queryKey: ['notificat
 
 beforeEach(() => {
 	for (const fn of Object.values(mocks)) fn.mockReset();
+	queryClient.clear();
 	served = [GATED, IN_TERMINAL, FAILED];
 	mocks.notificationsList.mockImplementation((o: { needsYou?: boolean }) =>
 		Promise.resolve(o.needsYou ? served : [])
@@ -143,12 +151,12 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-async function open() {
+async function open(says = '3 need you') {
 	const user = userEvent.setup();
 	mount();
-	await waitFor(() => expect(button().textContent).toBe('3 need you'));
+	await waitFor(() => expect(button().textContent).toBe(says));
 	await user.click(button());
-	await waitFor(() => expect(rowEl(12)).toBeTruthy());
+	await waitFor(() => expect(rowEl(served[0]!.id)).toBeTruthy());
 	return user;
 }
 
@@ -163,11 +171,13 @@ describe('the count', () => {
 	});
 
 	it('tells nothing waiting, still reading and unreadable apart', async () => {
-		let settle: (rows: NotificationRow[]) => void = () => {};
-		mocks.notificationsList.mockImplementation(() => new Promise((r) => (settle = r)));
+		const settle: ((rows: NotificationRow[]) => void)[] = [];
+		mocks.notificationsList.mockImplementation(() => new Promise((r) => settle.push(r)));
 		mount();
 		expect(button().textContent).toBe('Checking…');
-		await act(async () => settle([]));
+		await act(async () => {
+			for (const answer of settle) answer([]);
+		});
 		await waitFor(() => expect(button().textContent).toBe('Nothing waiting'));
 		cleanup();
 		mocks.notificationsList.mockRejectedValue(new Error('database is locked'));
@@ -190,18 +200,42 @@ describe('a request', () => {
 		expect(r.getByText(LONG)).toBeTruthy();
 		expect(r.getByText('Claude says: Pushes the branch')).toBeTruthy();
 		expect(r.getByText('In Label Ops · /repo')).toBeTruthy();
-		expect(r.getByText(/^[34] min left to answer here\. After that, answer in the terminal\.$/)).toBeTruthy();
+		expect(
+			r.getByText(/^[34] min left to answer here\. After that, answer in the terminal\.$/)
+		).toBeTruthy();
 	});
 
 	const HOUR = 60 * MIN;
 	it.each([
-		['a terminal’s', 'permission:hook:h1', 4 * MIN, /left to answer here\. After that, answer in the terminal\.$/],
-		['a conversation’s', 'permission:session:s1:r1', 12 * HOUR, /^About 12 hours left to answer\. After that it counts as Deny\.$/],
-		['an engine thread’s', 'permission:acp:th:r1', 4 * MIN, /left to answer\. After that it counts as Deny\.$/],
-		['one that doesn’t say', undefined, 4 * MIN, /left to answer\. After that it counts as Deny\.$/],
+		[
+			'a terminal’s',
+			'permission:hook:h1',
+			4 * MIN,
+			/left to answer here\. After that, answer in the terminal\.$/,
+		],
+		[
+			'a conversation’s',
+			'permission:session:s1:r1',
+			12 * HOUR,
+			/^About 12 hours left to answer\. After that it counts as Deny\.$/,
+		],
+		[
+			'an engine thread’s',
+			'permission:acp:th:r1',
+			4 * MIN,
+			/left to answer\. After that it counts as Deny\.$/,
+		],
+		[
+			'one that doesn’t say',
+			undefined,
+			4 * MIN,
+			/left to answer\. After that it counts as Deny\.$/,
+		],
 	])('mirrored from a desktop, %s says what happens after', (_kind, key, left, says) => {
 		const action = { kind: 'permission.decide', via: 'relay', key, expiresAtMs: NOW + left };
-		rtlRender(<TimeLeft row={row({ id: 21, createdAt: NOW - MIN, action: action as never })} now={NOW} />);
+		rtlRender(
+			<TimeLeft row={row({ id: 21, createdAt: NOW - MIN, action: action as never })} now={NOW} />
+		);
 		expect(screen.getByText(says)).toBeTruthy();
 	});
 
@@ -338,6 +372,125 @@ describe('an answer that was refused', () => {
 		expect(within(rowEl(11)).queryByRole('button', { name: 'Allow once' })).toBeNull();
 		await user.click(within(rowEl(11)).getByRole('button', { name: 'Close' }));
 		expect(rowEl(11)).toBeNull();
+	});
+});
+
+describe('a request to spend more', () => {
+	const SPEND = row({
+		id: 14,
+		kind: 'system',
+		title: '@nightly reached its $25 limit',
+		body: '$25.10 spent in December.',
+		action: { kind: 'spending.decide', requestId: 'sp-1', limitUsd: 25 } as never,
+	});
+	beforeEach(() => {
+		served = [SPEND];
+		mocks.spendingAnswer.mockImplementation(() => {
+			served = [];
+			return Promise.resolve();
+		});
+	});
+
+	it('is answered with an amount, and leaves the list', async () => {
+		const user = await open('1 needs you');
+		expect(rowEl(14).textContent).toContain('@nightly reached its $25 limit');
+		expect(within(rowEl(14)).queryByRole('button', { name: 'Allow once' })).toBeNull();
+		const box = within(rowEl(14)).getByLabelText('More this month, in dollars');
+		await user.clear(box);
+		await user.type(box, '10');
+		await user.click(within(rowEl(14)).getByRole('button', { name: 'Allow $10 more this month' }));
+		expect(mocks.spendingAnswer).toHaveBeenCalledWith('sp-1', { kind: 'allow', extra_usd: 10 });
+		expect(mocks.permissionDecide).not.toHaveBeenCalled();
+		await waitFor(() => expect(rowEl(14)).toBeNull());
+	});
+
+	it('has no one-key answer', async () => {
+		const user = await open('1 needs you');
+		act(() => rowEl(14).focus());
+		await user.keyboard('ad');
+		expect(mocks.spendingAnswer).not.toHaveBeenCalled();
+		expect(mocks.permissionDecide).not.toHaveBeenCalled();
+	});
+
+	it('leads to the page, and isn’t offered to someone who can’t answer', async () => {
+		served = [{ ...SPEND, can_decide: false } as NotificationRow];
+		const user = await open('1 needs you');
+		expect(within(rowEl(14)).queryByRole('button', { name: /Allow|Keep it/ })).toBeNull();
+		await user.click(within(rowEl(14)).getByRole('button', { name: 'See spending' }));
+		expect(mocks.navigateFocused).toHaveBeenCalledWith('/settings/spending');
+	});
+
+	it('is listed when its kind is muted', async () => {
+		const muted = row({ id: 15, kind: 'system', title: 'No network' });
+		mocks.notificationsList.mockImplementation(
+			async (o: { needsYou?: boolean; includeMuted?: boolean }) =>
+				o.needsYou && o.includeMuted ? [SPEND, muted] : []
+		);
+		await open('1 needs you');
+		expect(rowEl(14).textContent).toContain('@nightly reached its $25 limit');
+		expect(rowEl(15)).toBeNull();
+	});
+});
+
+describe('a request about GitHub', () => {
+	const GITHUB = row({
+		id: 16,
+		kind: 'system',
+		title: '@scout wants to merge pull request #212',
+		body: 'In kola-studio/kola-web',
+		action: { kind: 'service.decide', requestId: 'a1', requestKind: 'use' } as never,
+	});
+	beforeEach(() => {
+		served = [GITHUB];
+		mocks.serviceRequest.mockResolvedValue({
+			id: 'a1',
+			kind: 'use',
+			state: 'waiting',
+			agent_name: '@scout',
+			repo: 'kola-studio/kola-web',
+			method: 'PUT',
+			path: '/repos/kola-studio/kola-web/pulls/212/merge',
+			body: null,
+			can_answer: true,
+			can_always: false,
+		});
+		mocks.serviceAnswer.mockImplementation(() => {
+			served = [];
+			return Promise.resolve(null);
+		});
+	});
+	const listed = async () => {
+		const user = await open('1 needs you');
+		const allow = await within(rowEl(16)).findByRole('button', { name: 'Allow once' });
+		return { user, allow };
+	};
+
+	it('shows what would be sent, is answered there, and leaves the list', async () => {
+		const { user, allow } = await listed();
+		expect(rowEl(16).textContent).toContain('PUT /repos/kola-studio/kola-web/pulls/212/merge');
+		await user.click(allow);
+		expect(mocks.serviceAnswer).toHaveBeenCalledWith('a1', 'once');
+		expect(mocks.permissionDecide).not.toHaveBeenCalled();
+		await waitFor(() => expect(rowEl(16)).toBeNull());
+	});
+
+	it('has no one-key answer, and leads to the page', async () => {
+		const { user } = await listed();
+		act(() => rowEl(16).focus());
+		await user.keyboard('ad');
+		expect(mocks.serviceAnswer).not.toHaveBeenCalled();
+		await user.click(within(rowEl(16)).getByRole('button', { name: 'Open GitHub' }));
+		expect(mocks.navigateFocused).toHaveBeenCalledWith('/settings/access?service=github');
+	});
+
+	it('is listed when its kind is muted, and isn’t offered to someone who can’t answer', async () => {
+		mocks.notificationsList.mockImplementation(
+			async (o: { needsYou?: boolean; includeMuted?: boolean }) =>
+				o.needsYou && o.includeMuted ? [{ ...GITHUB, can_decide: false }] : []
+		);
+		await open('1 needs you');
+		expect(within(rowEl(16)).queryByRole('button', { name: /Allow|Deny/ })).toBeNull();
+		expect(mocks.serviceRequest).not.toHaveBeenCalled();
 	});
 });
 

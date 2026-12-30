@@ -1,3 +1,4 @@
+import { type ReactNode, useEffect } from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -16,7 +17,14 @@ vi.mock('@/lib/tauri-cmd', () => ({
 }));
 vi.mock('react-pdf', () => ({
 	pdfjs: { GlobalWorkerOptions: {} },
-	Document: () => null,
+	Document: function Document(p: { onLoadSuccess: (pdf: object) => void; children: ReactNode }) {
+		// biome-ignore lint/correctness/useExhaustiveDependencies: once, as a file opens once
+		useEffect(() => {
+			const getPage = async () => ({ getViewport: () => ({ width: 100, height: 100 }) });
+			p.onLoadSuccess({ numPages: 1, getPage });
+		}, []);
+		return p.children;
+	},
 	Page: () => null,
 }));
 

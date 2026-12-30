@@ -10,6 +10,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react
 import { cn } from '@/components/ui/utils';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { formatClock } from '@/lib/relative-time';
+import { gitTrouble } from '@/lib/shell/git-refusals';
 import { useShellStore } from '@/lib/shell/shell-store';
 import {
 	type ChangesReply,
@@ -18,6 +19,7 @@ import {
 	type CommitProgress,
 	changesCommit,
 	changesCommitStop,
+	changesLeaveInterrupted,
 	changesRestore,
 	type SavedCopy,
 	changesRevert,
@@ -45,6 +47,8 @@ import {
 	type Group,
 	groupsOf,
 	itemsOf,
+	QUIET,
+	QUIET_S,
 	partName,
 	requestOf,
 	type Row,
@@ -241,6 +245,16 @@ function ChangesPage({ root }: { root: string }) {
 		);
 	};
 
+	const trouble = query.isError ? gitTrouble(errorText(query.error)) : null;
+	if (!view && trouble?.kind === 'never') {
+		return (
+			<Page info="Not shown here">
+				<Empty title="What changed isn’t shown here">
+					{trouble.why} Use git in a terminal for this project.
+				</Empty>
+			</Page>
+		);
+	}
 	if (!view) {
 		return (
 			<Page info={query.isError ? 'Couldn’t read git changes' : 'Reading…'}>
@@ -276,9 +290,27 @@ function ChangesPage({ root }: { root: string }) {
 	}
 	if (view.state === 'unsupported') {
 		return (
-			<Page info="Not available on Windows yet">
-				<Empty title="Changes isn’t available on Windows yet">
-					Ikenga can’t read git safely here so far. Use git in a terminal for now.
+			<Page info="Can’t be read here">
+				<Empty title="Changes doesn’t work in this folder yet">
+					It’s in a network folder or in WSL, where Ikenga can’t read git from Windows so far. Use
+					git in a terminal for now.
+				</Empty>
+			</Page>
+		);
+	}
+	if (view.state === 'noGit') {
+		return (
+			<Page info="Git isn’t installed">
+				<Empty
+					title="Git isn’t installed on this computer"
+					action={
+						<PanelButton kind="outline" onClick={() => void query.refetch()}>
+							Look again
+						</PanelButton>
+					}
+				>
+					This folder is tracked by git, and Ikenga needs git to read what changed. If you install
+					it now, restart Ikenga afterwards.
 				</Empty>
 			</Page>
 		);
@@ -324,7 +356,7 @@ function ChangesPage({ root }: { root: string }) {
 	const notices = (
 		<Notices
 			view={view}
-			member={author !== null}
+			nameless={author !== null}
 			stale={query.isError ? { why: errorText(query.error), at: query.dataUpdatedAt } : null}
 			retry={() => void query.refetch()}
 		>
@@ -334,6 +366,18 @@ function ChangesPage({ root }: { root: string }) {
 					onAgain={commitBlock(view, message, may, author) || stuck ? null : commit}
 					ask={whoToAsk(view, who, failure.output)}
 					onClose={clearProgress}
+				/>
+			)}
+			{view.interrupted && may.write && (
+				<Interrupted
+					it={view.interrupted}
+					disabled={busy}
+					onBack={() => view.interrupted && void restore(view.interrupted.id)}
+					onLeave={() =>
+						void run((at) => changesLeaveInterrupted(at, view.interrupted?.id ?? '')).then(
+							(r) => r && toast({ label: 'Left as it is. The copy is in Saved copies.' })
+						)
+					}
 				/>
 			)}
 			{refused && (
@@ -360,8 +404,8 @@ function ChangesPage({ root }: { root: string }) {
 				>
 					At {formatClock(new Date(taken.at))}, as{' '}
 					<span className="font-mono">{taken.oid.slice(0, 7)}</span>
-					{taken.commits > 1 && ` and ${taken.commits - 1} more`}. Not from this tab. Check your
-					message still fits.
+					{taken.commits > 1 && ` and ${taken.commits - 1} more`}. Not from this tab.
+					{may.write && ' Check your message still fits.'}
 				</Notice>
 			)}
 		</Notices>
@@ -527,14 +571,14 @@ function nameOfRows(rows: readonly Row[]): string {
 
 function Notices({
 	view,
-	member,
+	nameless,
 	stale,
 	retry,
 	children,
 }: {
 	view: ChangesView;
-	/** Commits here carry a name of their own. */
-	member: boolean;
+	/** Git's own name isn't needed: commits here carry another, or none is made. */
+	nameless: boolean;
 	stale: { why: string; at: number } | null;
 	retry: () => void;
 	children: ReactNode;
@@ -552,7 +596,7 @@ function Notices({
 				</Notice>
 			)}
 			{view.blocked && <Notice kind="warn" title={blockedWords(view.blocked)} />}
-			{!member && !view.identity && !view.blocked && (
+			{!nameless && !view.identity && !view.blocked && (
 				<Notice kind="plain" title="Git doesn’t know your name and email yet">
 					A commit carries both. Set them once in a terminal:
 					<code className="mt-2 block whitespace-pre-wrap rounded-[var(--radius-md)] border border-border bg-[var(--bg-sunken)] px-2.5 py-2 font-mono text-foreground">
@@ -606,6 +650,49 @@ function Failure({
 			</Notice>
 			{p.output.trim() && <Output text={p.output.trimEnd()} />}
 		</>
+	);
+}
+
+/** A file was half written when Ikenga or the computer stopped. */
+function Interrupted({
+	it,
+	disabled,
+	onBack,
+	onLeave,
+}: {
+	it: NonNullable<ChangesView['interrupted']>;
+	disabled: boolean;
+	onBack: () => void;
+	onLeave: () => void;
+}) {
+	const [one] = it.files;
+	return (
+		<Notice
+			kind="danger"
+			title="A revert was interrupted"
+			actions={
+				<>
+					<SmallButton {...personOnly} disabled={disabled} onClick={onBack}>
+						Put back
+					</SmallButton>
+					<SmallButton quiet disabled={disabled} onClick={onLeave}>
+						Leave as it is
+					</SmallButton>
+				</>
+			}
+		>
+			{it.files.length === 1 && one ? (
+				<>
+					<span className="font-mono">{splitPath(one)[1]}</span> may be half written.
+				</>
+			) : (
+				`One of these ${filesWord(it.files.length)} may be half written: ${it.files
+					.slice(0, 5)
+					.map((p) => splitPath(p)[1])
+					.join(', ')}${it.files.length > 5 ? ` and ${it.files.length - 5} more` : ''}.`
+			)}{' '}
+			The copy from before is there. If you put it back, what is there now is kept as well.
+		</Notice>
 	);
 }
 
@@ -673,6 +760,10 @@ function CommitBox({
 							Stop
 						</PanelButton>
 					</div>
+					{/* Always there, so that a screen reader says it when it comes. */}
+					<p role="status" className="text-xs text-muted-foreground empty:hidden">
+						{progress && progress.quiet >= QUIET_S && QUIET}
+					</p>
 					{progress?.output.trim() && <Output text={progress.output.trimEnd()} />}
 				</>
 			) : (
@@ -723,7 +814,7 @@ function CommitBox({
 							{block ??
 								(author
 									? `To ${view.branch}, on the owner’s computer. Nothing is pushed.`
-									: `To ${view.branch}, on this computer. Nothing is pushed.`)}
+									: `To ${view.branch}, on this computer. Nothing is pushed.${view.hooks ? ' This project has hooks that run at a commit.' : ''}`)}
 						</span>
 						<PanelButton
 							kind="primary"

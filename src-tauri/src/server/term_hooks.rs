@@ -19,7 +19,9 @@
 //! needs ([`published`]) — an ask (`PermissionRequest`, held or not),
 //! what resolves it (`PostToolUse`, `PostToolUseFailure`, `Stop`,
 //! `SessionEnd`, `UserPromptSubmit`) and `Notification` — and those carry no
-//! `tool_output`. Every other event is accepted and dropped.
+//! `tool_output`. A session's beginning and end go out as `hooks://place`, with
+//! its id and its record's path only, so that Replay knows which session a
+//! terminal has. Every other event is accepted and dropped.
 //!
 //! # Authentication
 //!
@@ -98,6 +100,11 @@ use super::hook_asks::{AskRecord, HookAsks, Outcome};
 use super::rpc::RpcResponse;
 use super::shared::hook_settings::{self as settings_doc, Auth, Wiring, GATE_HOLD_SECS};
 use super::shared::notifications::hook_ask;
+use super::shared::notifications::terminal_prompt::{
+    permission_from_hook_request, terminal_permission_key, terminal_permission_keys,
+    TerminalPrompts,
+};
+use super::shared::spending;
 use super::shared::terminal_asks;
 use super::{ct_eq, AppState, ServerConfig};
 
@@ -205,6 +212,10 @@ pub struct TermHooks {
     held: Mutex<HashMap<String, Held>>,
     /// terminal id → its latest statusline snapshot.
     snapshots: Mutex<HashMap<String, Value>>,
+    /// The last `hooks://place` of each terminal, for a page that wasn't there to hear it.
+    places: Mutex<HashMap<String, Value>>,
+    /// Prompts that only their terminal can answer, still up.
+    prompts: Mutex<TerminalPrompts>,
     /// The row-and-audit machinery for held asks, attached by the router once
     /// it knows its database and access state.
     asks: RwLock<Option<Arc<HookAsks>>>,
@@ -215,7 +226,7 @@ impl TermHooks {
         let hold = Duration::from_secs(GATE_HOLD_SECS);
         // A test builds its router on its own thread, so a thread-local is a
         // per-test knob that cannot leak into a neighbour.
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         let hold = tests::TEST_HOLD.with(|h| h.get()).unwrap_or(hold);
         let dir = data_dir.map(|d| d.join(DIR_NAME));
         // Files from an earlier run carry secrets nothing recognises any more.
@@ -229,6 +240,8 @@ impl TermHooks {
             terminals: Mutex::new(HashMap::new()),
             held: Mutex::new(HashMap::new()),
             snapshots: Mutex::new(HashMap::new()),
+            places: Mutex::new(HashMap::new()),
+            prompts: Mutex::default(),
             asks: RwLock::new(None),
         })
     }
@@ -350,9 +363,13 @@ impl TermHooks {
         if let Ok(mut t) = self.terminals.lock() {
             t.insert(terminal_id.to_string(), secret.clone());
         }
-        // A respawned terminal starts with a clean HUD.
+        // A respawned terminal starts with a clean HUD, and nothing asked yet.
+        self.forget_prompts(terminal_id);
         if let Ok(mut s) = self.snapshots.lock() {
             s.remove(terminal_id);
+        }
+        if let Ok(mut p) = self.places.lock() {
+            p.remove(terminal_id);
         }
         Ok(Grant {
             terminal_id: terminal_id.to_string(),
@@ -400,6 +417,7 @@ impl TermHooks {
             self.announce_ended(&request_id);
             self.conclude(held.record, Outcome::TerminalEnded);
         }
+        self.forget_prompts(&grant.terminal_id);
         if let Some(dir) = &self.dir {
             let _ = std::fs::remove_file(dir.join(terminal_file_name(&grant.terminal_id)));
             let _ = std::fs::remove_file(dir.join(header_file_name(&grant.terminal_id)));
@@ -418,6 +436,12 @@ impl TermHooks {
     /// `term_hooks_statusline_snapshot`: every terminal's latest snapshot.
     pub fn snapshots(&self) -> Value {
         let map = self.snapshots.lock().map(|g| g.clone()).unwrap_or_default();
+        json!(map)
+    }
+
+    /// `term_hooks_places`: which session each terminal has or had last.
+    pub fn places(&self) -> Value {
+        let map = self.places.lock().map(|g| g.clone()).unwrap_or_default();
         json!(map)
     }
 
@@ -461,12 +485,14 @@ impl TermHooks {
 
     /// The hold ran out with nobody answering: nothing is decided, and the
     /// terminal still asks. A no-op if an answer took the request first.
-    fn expire(&self, request_id: &str) {
+    /// Whether the terminal still asks.
+    fn expire(&self, request_id: &str) -> bool {
         let Some(held) = self.take(request_id) else {
-            return;
+            return false;
         };
         self.announce_ended(request_id);
         self.conclude(held.record, Outcome::TimedOut);
+        true
     }
 
     /// Let go of the asks in `terminal_id` that `h` shows were answered there:
@@ -496,6 +522,49 @@ impl TermHooks {
                 self.conclude(held.record, Outcome::AnsweredInTerminal);
             }
         }
+    }
+
+    /// Claude asks in the terminal, and only there: Needs you says so.
+    fn prompted(&self, terminal: &str, h: &HookIn) {
+        let Some(asks) = self.asks() else { return };
+        let (tool, input) = (h.tool_name.as_deref(), h.tool_input.as_ref());
+        let session = h.session_id.as_deref();
+        if let Ok(mut prompts) = self.prompts.lock() {
+            let key = terminal_permission_key(Some(terminal), session);
+            prompts.requested(&key, h.tool_use_id.as_deref(), tool, input);
+            // Within the lock, as in `prompts_over`: one order for both.
+            asks.prompted(
+                permission_from_hook_request(tool, input, Some(terminal), session, h.cwd.as_deref()),
+                hook_ask::ask_facts(tool, input, h.cwd.as_deref(), true),
+            );
+        }
+    }
+
+    /// Whatever `terminal` asked, it asks no more: its program is another, or gone.
+    fn forget_prompts(&self, terminal: &str) {
+        if let (Some(asks), Ok(mut prompts)) = (self.asks(), self.prompts.lock()) {
+            let key = terminal_permission_key(Some(terminal), None);
+            asks.prompts_over(prompts.ended(&[key]));
+        }
+    }
+
+    /// The prompts in `terminal` that `h` shows are over.
+    fn prompts_over(&self, terminal: &str, h: &HookIn) {
+        let event = h.hook_event_name.as_deref().unwrap_or("");
+        let finished = hook_ask::finishes_terminal_tool(event);
+        if !finished && !hook_ask::ends_terminal_permissions(event) {
+            return;
+        }
+        let (Some(asks), Ok(mut prompts)) = (self.asks(), self.prompts.lock()) else {
+            return;
+        };
+        let keys = terminal_permission_keys(Some(terminal), h.session_id.as_deref());
+        asks.prompts_over(if finished {
+            let (tool, input) = (h.tool_name.as_deref(), h.tool_input.as_ref());
+            prompts.tool_finished(&keys, h.tool_use_id.as_deref(), tool, input)
+        } else {
+            prompts.ended(&keys)
+        });
     }
 
     /// Tell every inbox an ask is over with nothing decided.
@@ -535,7 +604,12 @@ impl TermHooks {
     }
 
     fn store_snapshot(&self, terminal_id: &str, snapshot: &Value) {
-        let Ok(mut s) = self.snapshots.lock() else {
+        self.keep(&self.snapshots, terminal_id, snapshot);
+    }
+
+    /// The latest of a terminal. Past [`MAX_SNAPSHOTS`] one that is over makes room.
+    fn keep(&self, of: &Mutex<HashMap<String, Value>>, terminal_id: &str, latest: &Value) {
+        let Ok(mut s) = of.lock() else {
             return;
         };
         if s.len() >= MAX_SNAPSHOTS && !s.contains_key(terminal_id) {
@@ -548,7 +622,7 @@ impl TermHooks {
                 s.remove(&stale);
             }
         }
-        s.insert(terminal_id.to_string(), snapshot.clone());
+        s.insert(terminal_id.to_string(), latest.clone());
     }
 }
 
@@ -700,6 +774,7 @@ struct HookIn {
     prompt: Option<String>,
     /// The session's working directory: the project the ask belongs to.
     cwd: Option<String>,
+    transcript_path: Option<String>,
 }
 
 /// Whether `hooks://event` carries this event (see the module doc).
@@ -760,6 +835,7 @@ async fn hook_event(
     terminal_asks::heard(Some(&terminal), event, call.0, call.1);
     // Whatever this event is, it may show that a held ask is over.
     hooks.release_answered(&terminal, &h);
+    hooks.prompts_over(&terminal, &h);
 
     // Who changed which lines (Changes tab), before the answer goes out: the
     // edit must not start until the file was seen as it stood.
@@ -793,6 +869,7 @@ async fn hook_event(
             hooks
                 .events
                 .publish(Topic::HooksEvent, event_payload(&terminal, &h, None));
+            hooks.prompted(&terminal, &h);
             return Json(settings_doc::request_reply(None)).into_response();
         };
         // Armed before the event goes out: whatever ends this future from
@@ -821,7 +898,10 @@ async fn hook_event(
             // PTY exited (whoever took the request owns the outcome).
             Ok(Err(_)) => None,
             Err(_) => {
-                hooks.expire(&request_id);
+                if hooks.expire(&request_id) {
+                    // Needs you still says so.
+                    hooks.prompted(&terminal, &h);
+                }
                 None
             }
         };
@@ -831,6 +911,20 @@ async fn hook_event(
         return Json(settings_doc::request_reply(allowed)).into_response();
     }
 
+    if event == "PermissionRequest" {
+        hooks.prompted(&terminal, &h);
+    }
+    if matches!(event, "SessionStart" | "SessionEnd") {
+        let place = json!({
+            "terminal": terminal,
+            "event": event,
+            "session": h.session_id,
+            "record": h.transcript_path,
+            "wsl": false,
+        });
+        hooks.keep(&hooks.places, &terminal, &place);
+        hooks.events.publish(Topic::HooksPlace, place);
+    }
     if published(event) {
         hooks
             .events
@@ -863,6 +957,13 @@ async fn statusline_event(
     }
     state.term_hooks.store_snapshot(&terminal, &snapshot);
     state.events.publish(Topic::StatuslineSnapshot, &snapshot);
+    spending::on_statusline(state.pa_db.clone(), &terminal, &snapshot);
+    if let Some(db) = state.pa_db.clone() {
+        tokio::spawn(async move {
+            let usd = snapshot["cost"]["total_cost_usd"].as_f64();
+            super::shared::session_costs::hear(&db, snapshot["session_id"].as_str(), usd).await;
+        });
+    }
     // The statusline command's stdout IS the status text claude draws, so
     // answer with nothing (the desktop's `{"status":"ok"}` shows up there).
     Response::builder()
@@ -889,6 +990,7 @@ pub(super) fn snapshot_arm(state: &AppState) -> RpcResponse {
     }
 }
 
-#[cfg(test)]
+// The daemon's hooks are `curl` lines for a shell; `pty_spawn` refuses them elsewhere.
+#[cfg(all(test, unix))]
 #[path = "term_hooks_tests.rs"]
 mod tests;

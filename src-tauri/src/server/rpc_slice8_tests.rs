@@ -476,7 +476,7 @@ async fn scaffold_agent_config_root_stays_in_the_allowlist_and_out_of_the_data_d
     .await;
     assert!(e.contains("outside allowlist"), "{e}");
     assert!(!f.outside.join(".claude").exists());
-    let escape = format!("{}/../outside", f.allowed.display());
+    let escape = format!("{}/../outside", crate::test_paths::typed(&f.allowed));
     let e = err(
         r,
         "scaffold_agent_config",
@@ -830,7 +830,7 @@ async fn pkg_discover_workspace_stays_in_the_allowlist() {
     let e = err(
         r,
         "pkg_discover_workspace",
-        json!({ "workspaceDir": format!("{}/../outside", f.allowed.display()) }),
+        json!({ "workspaceDir": format!("{}/../outside", crate::test_paths::typed(&f.allowed)) }),
     )
     .await;
     assert!(e.contains("outside allowlist"), "{e}");
@@ -1015,7 +1015,10 @@ async fn pkg_scaffold_destination_stays_in_the_allowlist() {
     let r = &f.router;
     for (target, want) in [
         (f.outside.join("x"), "outside allowlist"),
-        (f.allowed.join("../outside/x"), "`..`"),
+        (
+            PathBuf::from(crate::test_paths::typed(&f.allowed)).join("../outside/x"),
+            "`..`",
+        ),
         (PathBuf::from("relative/x"), "not absolute"),
     ] {
         let e = err(

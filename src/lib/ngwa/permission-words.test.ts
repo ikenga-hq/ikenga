@@ -22,8 +22,8 @@ describe('what a package may do, in words', () => {
 				})
 			)
 		).toEqual([
-			['Run a program on this computer', 'git'],
-			['Write files outside its own folder', '~/Downloads'],
+			['Run a program, with access to your files', 'git'],
+			['Says it writes files outside its own folder', '~/Downloads'],
 			['Says it uses a website', 'api.github.com'],
 			['Says it uses websites', 'any'],
 			['Says it uses a website', '127.0.0.1:8080/x'],
@@ -48,14 +48,11 @@ describe('what a package may do, in words', () => {
 			vault_keys: ['K'],
 		});
 		expect(notAskedFor(lines)).toBe(
-			'It does not ask to run programs or to write files outside its own folder.'
+			'It does not ask to run programs.'
 		);
-		expect(notAskedFor([...lines, lineFromText('shell:exec · git')])).toBe(
-			'It does not ask to write files outside its own folder.'
-		);
-		expect(
-			notAskedFor([...lines, lineFromText('shell:exec · git'), lineFromText('fs:write · /var/log')])
-		).toBeNull();
+		expect(notAskedFor([...lines, lineFromText('shell:exec · git')])).toBeNull();
+		// Never of files: nothing holds its programs to what it says of them.
+		expect(notAskedFor([])).not.toContain('file');
 	});
 
 	it('its own folder is not “outside its own folder”, and nothing declared is left out', () => {
@@ -69,9 +66,9 @@ describe('what a package may do, in words', () => {
 				})
 			)
 		).toEqual([
-			['Write files in its own folder', '$pkg_data/**'],
-			['Write files outside its own folder', '$home/out'],
-			['Read files in its own folder', '$pkg_data/x'],
+			['Says it writes files in its own folder', '$pkg_data/**'],
+			['Says it writes files outside its own folder', '$home/out'],
+			['Says it reads files in its own folder', '$pkg_data/x'],
 			['Show you notifications', '*'],
 			['Something else: something.new', 'x'],
 		]);
@@ -122,14 +119,14 @@ describe('what a package may do, in words', () => {
 		'$pkg_data/a/../../b',
 	])('%s climbs out of its own folder', (path) => {
 		expect(says(manifestLines({ 'fs.write': [path], 'fs.read': [path] }))).toEqual([
-			['Write files outside its own folder', path],
-			['Read files outside its own folder', path],
+			['Says it writes files outside its own folder', path],
+			['Says it reads files outside its own folder', path],
 		]);
 	});
 
 	it('a name with dots in it stays inside', () => {
 		expect(manifestLines({ 'fs.write': ['$pkg_data/a..b/**'] })[0]?.says).toBe(
-			'Write files in its own folder'
+			'Says it writes files in its own folder'
 		);
 	});
 

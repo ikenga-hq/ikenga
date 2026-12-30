@@ -1,5 +1,7 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, render as draw, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const cmd = vi.hoisted(() => ({
@@ -27,6 +29,12 @@ const row = (id: string, over: Partial<SessionRow>) =>
 		...over,
 	}) as SessionRow;
 const ctx = { projectId: 'shop' };
+const render = (ui: ReactNode) =>
+	draw(ui, {
+		wrapper: ({ children }) => (
+			<QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>
+		),
+	});
 
 beforeEach(() => {
 	useShellStore.setState({
@@ -55,7 +63,8 @@ describe('Sessions with conversations on', () => {
 		const [first, second, ...rest] = screen.getAllByRole('button').map((b) => b.textContent);
 		expect(first).toMatch(/Fix login.*needs you/);
 		expect(second).toMatch(/Tidy up.*ready/);
-		expect(rest).toEqual([]);
+		// The last one leads to those that are over.
+		expect(rest).toEqual(['Past sessions']);
 		await userEvent.click(screen.getByText('Fix login'));
 		expect(usePaneStore.getState().focusedView()).toEqual({
 			kind: 'conversation',
@@ -87,6 +96,6 @@ describe('Sessions with conversations on', () => {
 		);
 		expect(screen.queryByText('New')).toBeNull();
 		expect(screen.queryByText('Tidy up')).toBeNull();
-		expect(screen.getByText(/A session is a terminal with an engine in it/)).toBeTruthy();
+		expect(screen.getByText('Agents you start in this project appear here.')).toBeTruthy();
 	});
 });

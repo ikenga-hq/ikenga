@@ -50,6 +50,8 @@ export interface PtySpawnOpts {
 	/** Absolute path to the per-terminal `claude --settings` file. Rust will
 	 *  write the live hook + statusline wiring here before exec. */
 	settingsPath?: string;
+	/** What Claude runs on in this terminal. Absent: the person's default. */
+	account?: AiAccount;
 }
 
 export async function ptySpawn(opts: PtySpawnOpts): Promise<string> {
@@ -65,6 +67,7 @@ export async function ptySpawn(opts: PtySpawnOpts): Promise<string> {
 		rows: opts.rows ?? 24,
 		cols: opts.cols ?? 80,
 		settingsPath: opts.settingsPath ?? null,
+		...(opts.account ? { account: opts.account } : {}),
 	});
 	return typeof res === 'string' ? res : res.pty_id;
 }
@@ -86,6 +89,22 @@ export interface TermHooksInfo {
 
 export async function termHooksInfo(): Promise<TermHooksInfo> {
 	return invoke<TermHooksInfo>('term_hooks_info');
+}
+
+/** Which Claude session a terminal has, as its hooks said (`SessionPlace`, `iyke/hooks.rs`). */
+export interface SessionPlace {
+	terminal?: string | null;
+	event?: string | null;
+	session?: string | null;
+	record?: string | null;
+	cwd?: string | null;
+	distro?: string | null;
+	wsl?: boolean;
+}
+
+/** The last of these of each terminal of `ikenga-server`, by the terminal's id. */
+export async function termHooksPlaces(): Promise<Record<string, SessionPlace>> {
+	return invoke<Record<string, SessionPlace>>('term_hooks_places');
 }
 
 /** Every terminal's latest claude statusline snapshot, keyed by terminal id. */
@@ -334,12 +353,10 @@ export async function ptyAttachArm(id: string, token: number): Promise<boolean> 
 
 // ─── FS ───────────────────────────────────────────────────────────────────────
 //
-// Main-window plugin-fs is intentionally empty-scoped — `capabilities/default.json`
-// lists the fs:* perm identifiers with empty allow arrays so no static main-window
-// fs grant exists. All app fs goes through the Rust commands below (fsRead, fsList,
-// etc.), which enforce a user-configured allowlist via `fs_roots::FsRoots` (Settings
-// → Storage → File roots). Per-pkg fs is granted dynamically by the perms registry's
-// `add_capability` at install time, independent of this file.
+// No window may use plugin-fs: all app fs goes through the Rust commands below (fsRead,
+// fsList, etc.), which enforce a user-configured allowlist via `fs_roots::FsRoots`
+// (Settings → Storage → File roots). What a package says about files (`fs.read`,
+// `fs.write`) is shown to the person and grants no window anything.
 
 export interface FileEntry {
 	path: string;
@@ -347,6 +364,11 @@ export interface FileEntry {
 	isDir: boolean;
 	size: number;
 	modifiedMs: number;
+	/** A link to something that isn't there. Not said in a share, nor by an older
+	 *  server. */
+	broken?: boolean;
+	/** A link, whatever it leads to. Not said in a share, nor by an older server. */
+	link?: boolean;
 }
 
 export interface FileChange {
@@ -355,7 +377,7 @@ export interface FileChange {
 }
 
 export interface FileReadResult {
-	bytes: number[];
+	bytes: Uint8Array;
 	mime: string;
 	/** What `bytes` are, to save over them and nothing else (`fsWriteText`). */
 	print?: string;
@@ -368,8 +390,44 @@ export interface SaveOutcome {
 	print?: string;
 }
 
+/** Files a person said to download, though a sync service keeps them online. */
+const fetched = new Set<string>();
+export const allowFetch = (path: string): void => void fetched.add(path);
+export const fetchAllowed = (path: string): boolean => fetched.has(path);
+
+/** Refuses a file that would have to be downloaded first (`file_online_only`),
+ *  whoever asks, until `allowFetch`. */
 export async function fsRead(path: string): Promise<FileReadResult> {
-	return invoke('fs_read', { path });
+	const args = { path, ...(fetched.has(path) ? { fetch: true } : {}) };
+	// The app hands over the bytes as they are, a server inside its JSON.
+	const got = await invoke<unknown>('fs_read', isTauri() ? args : { ...args, base64: true });
+	return readResult(got);
+}
+
+/** What `fs_read` answered, in any of its forms (`FsReadResult` in `shared/fs.rs`).
+ *  A server from before them sends the bytes as a list of numbers. */
+export function readResult(got: unknown): FileReadResult {
+	if (got instanceof ArrayBuffer || Array.isArray(got)) {
+		const all = got instanceof ArrayBuffer ? new Uint8Array(got) : Uint8Array.from(got);
+		const head = new DataView(all.buffer, all.byteOffset).getUint32(0, true);
+		const { mime, print } = JSON.parse(new TextDecoder().decode(all.subarray(4, 4 + head)));
+		return { bytes: all.subarray(4 + head), mime, print };
+	}
+	const { bytes, bytes64, ...rest } = got as {
+		bytes?: number[] | Uint8Array;
+		bytes64?: string;
+		mime: string;
+		print?: string;
+	};
+	if (bytes64 !== undefined) return { ...rest, bytes: fromBase64(bytes64) };
+	return { ...rest, bytes: bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes ?? []) };
+}
+
+function fromBase64(text: string): Uint8Array {
+	const raw = atob(text);
+	const out = new Uint8Array(raw.length);
+	for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+	return out;
 }
 
 /** Size, kind, mtime and MIME of an allowlisted path, without reading it. */
@@ -378,6 +436,8 @@ export interface FileStat {
 	isDir: boolean;
 	modifiedMs: number;
 	mime: string;
+	/** Reading it would download it (OneDrive, iCloud). */
+	onlineOnly?: boolean;
 }
 
 /** Stat without reading — use this, not `fsRead`, to learn how big a file is. `fsRead` refuses
@@ -491,6 +551,8 @@ export async function fsRename(from: string, toName: string, toDir?: string): Pr
 
 export interface FsSearchResult {
 	matches: string[];
+	/** Those of `matches` that are folders. An older server doesn't say. */
+	folders?: string[];
 	truncated: boolean;
 }
 
@@ -506,6 +568,36 @@ export async function fsSearch(
 	limit?: number
 ): Promise<FsSearchResult> {
 	return invoke('fs_search', { root, query, showHidden, showIgnored, limit: limit ?? null });
+}
+
+/** A line that holds the text, in pieces, so that no position in it has to be
+ *  counted the same way here and there. */
+export interface TextLine {
+	n: number;
+	before: string;
+	hit: string;
+	after: string;
+}
+
+export interface TextSearchResult {
+	files: { path: string; lines: TextLine[] /** There are more in it. */; more: boolean }[];
+	/** It ended early: at its 5 seconds, or at 1,000 lines. */
+	stopped: 'time' | 'lines' | null;
+	/** Files it didn't look in. */
+	skipped: { big: number; binary: number; unread: number };
+	/** Of `roots`, those that couldn't be looked in. */
+	unopened: string[];
+}
+
+/** Which files under `roots` hold `query`, in upper or lower case. One at a time
+ *  for each person: a newer one ends the older, and an empty one only that. */
+export async function fsSearchText(
+	roots: readonly string[],
+	query: string,
+	showHidden: boolean,
+	showIgnored: boolean
+): Promise<TextSearchResult> {
+	return invoke('fs_search_text', { roots, query, showHidden, showIgnored });
 }
 
 /**
@@ -941,12 +1033,7 @@ export async function notificationsRecordUpdate(
 // fix `failed`.
 
 export type WslHealthState =
-	| 'ok'
-	| 'host_offline'
-	| 'no_route'
-	| 'dns_only'
-	| 'wsl_down'
-	| 'not_installed';
+	'ok' | 'host_offline' | 'no_route' | 'dns_only' | 'wsl_down' | 'not_installed';
 
 export interface WslHealth {
 	state: WslHealthState;
@@ -1040,9 +1127,7 @@ export async function secretsDefaultNames(): Promise<string[]> {
  *  Serde tags this enum with `kind` and snake-cases the variants, so the
  *  wire shape is `{ kind: "workspace" } | { kind: "project", id } | ...`. */
 export type VaultScope =
-	| { kind: 'workspace' }
-	| { kind: 'project'; id: string }
-	| { kind: 'pkg'; id: string };
+	{ kind: 'workspace' } | { kind: 'project'; id: string } | { kind: 'pkg'; id: string };
 
 export async function secretsGetScoped(scope: VaultScope, key: string): Promise<string | null> {
 	return invoke('secrets_get_scoped', { scope, key });
@@ -3395,12 +3480,6 @@ export async function screenshotSetDir(dir: string | null): Promise<void> {
 	return invoke('screenshot_set_dir', { dir: dir ?? null });
 }
 
-// ─── Spike: dynamic ACL verification (delete after kernel lands) ─────────
-
-export async function spikeGrantFsRead(capabilityId: string, path: string): Promise<string> {
-	return invoke<string>('spike_grant_fs_read', { capabilityId, path });
-}
-
 // ─── Pkg kernel ────────────────────────────────────────────────────────
 
 /**
@@ -3943,7 +4022,8 @@ export interface PkgSettingsSnapshot {
 	pkg_id: string;
 	/** Array of declared fields, or null if the pkg has no settings block. */
 	schema: PkgSettingsField[] | null;
-	/** Object of `{ key: parsed_value }` pulled from `pkg_settings`. */
+	/** `{ key: value }` for the declared fields. A `secret` one is never here: it is kept
+	 *  with the saved keys. */
 	values: Record<string, unknown>;
 }
 
@@ -4264,9 +4344,7 @@ export interface PkgWebviewCreateResult {
 /** What a person has to answer before the page is made: whether to stay signed
  *  in, or what to do when it couldn't be signed out. */
 export type PkgWebviewWait =
-	| { kind: 'ask' }
-	| { kind: 'not-signed-out'; why: string }
-	| { kind: 'unreadable'; why: string };
+	{ kind: 'ask' } | { kind: 'not-signed-out'; why: string } | { kind: 'unreadable'; why: string };
 
 export type PkgSignInChoice = 'stay' | 'out-on-close' | 'ask';
 
@@ -4637,7 +4715,7 @@ export interface BackupManifest {
 	hostname: string;
 	username: string;
 	path_mode: PathMode;
-	/** Export-time $HOME, present iff path_mode === "tokenized". */
+	/** The home folder it was made in. Older backups name it only with "tokenized". */
 	home_dir: string | null;
 	has_secrets: boolean;
 	pkg_count: number;
@@ -4660,6 +4738,8 @@ export interface ExportResult {
 	secrets_count: number;
 	pkg_count: number;
 	path_warnings_count: number;
+	/** What isn't in it although the person has it, each in a sentence. */
+	left_out?: string[];
 }
 
 export type SchemaAction =
@@ -4672,12 +4752,97 @@ export interface ImportPreview {
 	size_bytes: number;
 	schema_action: SchemaAction;
 	pkgs: PkgEntry[];
+	/** The home folder here. */
+	to_home: string | null;
+	/** It names a home folder, and that is another one. */
+	other_home: boolean;
+	/** Null: the backup holds none. */
+	settings: SettingsPreview | null;
+	/** The person's own shortcuts and actions. Null: the backup holds none. */
+	actions: ActionsPreview | null;
+	/** Allowed in the backup and not here. In the database, so it always comes back. */
+	allows: ({ kind: 'answers' } | { kind: 'package'; id: string })[];
+}
+
+export interface SettingsChange {
+	field: string;
+	from: unknown;
+	to: unknown;
+}
+
+export interface SettingsPreview {
+	/** `older`: read from the database of a backup without a settings file. */
+	source: 'file' | 'older';
+	changes: SettingsChange[];
+	/** In the backup and not on this computer (`what`), so today's choice stays. */
+	kept: { field: string; what: string }[];
+	/** They can't be read, so none come back. */
+	problem: string | null;
+}
+
+export interface RestoredKey {
+	key: string;
+	when: string | null;
+	platform: 'mac' | 'other' | null;
+	/** Also while Ikenga isn't in front. */
+	everywhere: boolean;
+}
+
+export interface RestoredKeyChange extends RestoredKey {
+	/** An id; and the name, if it is one of the person's own actions. */
+	command: string;
+	name: string | null;
+	/** The key stops doing that. */
+	removes: boolean;
+	/** What the key does here now. */
+	instead_of: string | null;
+}
+
+export interface RestoredAction {
+	id: string;
+	name: string;
+	run: Record<string, unknown>;
+	/** The keys that start it afterwards, if the shortcuts come back too. */
+	keys: RestoredKey[];
+	menus: string[];
+	/** Another one of the same name is here. */
+	before: { name: string; run: Record<string, unknown> } | null;
+	/** It is here just so, and only a key for it is new. */
+	only_key: boolean;
+	/** It names a folder of another computer. */
+	elsewhere: boolean;
+	/** Parts that this Ikenga doesn't know. */
+	unknown: Record<string, unknown>;
+}
+
+export interface ActionsPreview {
+	keys: RestoredKeyChange[];
+	/** Actions that only open something. They come with the shortcuts. */
+	opens: RestoredAction[];
+	menus: string[];
+	/** Every action that runs something and isn't here just so. */
+	commands: RestoredAction[];
+	/** Keys and menu entries for names that no action of the backup has. */
+	loose: { id: string; keys: RestoredKey[]; menus: string[]; taken: boolean }[];
+	too_long: string[];
+	problems: { here: boolean; file: string; why: string }[];
+	/** Stands for all of this. A restore has to name it. */
+	seen: string;
 }
 
 export interface ImportResult {
 	staged_at: string;
 	requires_restart: boolean;
 	secrets_staged: boolean;
+	settings_restored: boolean;
+	/** Where today's settings go. */
+	settings_aside: string | null;
+	shortcuts_restored?: boolean;
+	commands_restored?: boolean;
+	/** Where today's shortcuts and actions go. */
+	actions_aside?: string[];
+	/** The backup of what was here before. */
+	safety_copy: string | null;
 }
 
 export interface BackupExportOpts {
@@ -4703,12 +4868,28 @@ export async function backupExport(
 
 export async function backupImport(
 	srcPath: string,
-	opts: { dryRun: boolean; passphrase?: string }
+	opts: {
+		dryRun: boolean;
+		passphrase?: string;
+		/** Move what is in the backup's home folder to the one here. Unset: if it was made for that. */
+		moveHome?: boolean;
+		restoreSettings?: boolean;
+		restoreShortcuts?: boolean;
+		/** Actions that run something. */
+		restoreCommands?: boolean;
+		/** `ActionsPreview.seen` of what was shown. */
+		seen?: string;
+	}
 ): Promise<ImportPreview | ImportResult> {
 	return invoke('backup_import', {
 		srcPath,
 		dryRun: opts.dryRun,
 		passphrase: opts.passphrase ?? null,
+		moveHome: opts.moveHome ?? null,
+		restoreSettings: opts.restoreSettings ?? null,
+		restoreShortcuts: opts.restoreShortcuts ?? null,
+		restoreCommands: opts.restoreCommands ?? null,
+		seen: opts.seen ?? null,
 	});
 }
 
@@ -5643,13 +5824,7 @@ export async function windowRemoveSurface(
 // ── Chi-first agent surface (plans/2026-08-08-ikenga-chi-first WP-01) ─────────
 
 export type ChiRunStatus =
-	| 'queued'
-	| 'running'
-	| 'awaiting_auth'
-	| 'done'
-	| 'failed'
-	| 'cancelled'
-	| 'timed_out';
+	'queued' | 'running' | 'awaiting_auth' | 'done' | 'failed' | 'cancelled' | 'timed_out';
 
 export interface ChiRunResult {
 	run_id: string;
@@ -5772,14 +5947,25 @@ export async function sessionCreate(opts: {
 	title?: string;
 	model?: string;
 	mode?: string;
+	/** Claude, Codex and OpenCode. Absent: the person's default. */
+	account?: AiAccount;
 }): Promise<SessionRow> {
 	return invoke<SessionRow>('session_create', { ...opts });
 }
 
 /** The models an engine offers in `cwd`, as `sessionCreate` takes them. Empty
- *  when it can't say. Runs the engine's own command, so only when needed. */
-export async function sessionModels(engineId: string, cwd?: string | null): Promise<string[]> {
-	return invoke<string[]>('session_models', { engineId, ...(cwd ? { cwd } : {}) });
+ *  when it can't say. Runs the engine's own command, so only when needed.
+ *  `account`: which one it would run on; left out, the person's default. */
+export async function sessionModels(
+	engineId: string,
+	cwd?: string | null,
+	account?: AiAccount | null
+): Promise<string[]> {
+	return invoke<string[]>('session_models', {
+		engineId,
+		...(cwd ? { cwd } : {}),
+		...(account ? { account } : {}),
+	});
 }
 
 export async function sessionGet(sessionId: string): Promise<
@@ -5903,8 +6089,7 @@ export async function sessionAttachmentRead(
 /** What a followed conversation says: a message of docs/chat/spec.md §6.2 as
  *  JSON, or its end. Mirrors `SocketFrame` in `commands/sessions.rs`. */
 export type SessionSocketFrame =
-	| { kind: 'message'; data: string }
-	| { kind: 'close'; code: number; reason: string };
+	{ kind: 'message'; data: string } | { kind: 'close'; code: number; reason: string };
 
 /** Desktop only, and only for `transport/chat-channel.ts`: follow a
  *  conversation. The answer is the connection's id. */
@@ -5956,6 +6141,275 @@ export async function claudeReadJsonl(sessionId: string, tail?: number): Promise
 		...(tail === undefined ? {} : { tail }),
 	});
 }
+
+// ─── What a Claude session did (`server/shared/claude_sessions/replay.rs`) ────
+
+export type ReplayAct = 'read' | 'edit' | 'run' | 'search' | 'web' | 'agent' | 'other';
+
+/** Where a thing stands in the record, and when it was. */
+interface ReplayAt {
+	off: number;
+	part: number;
+	at: string | null;
+}
+
+export type ReplayEntry = ReplayAt &
+	(
+		| { kind: 'you'; text: string; pictures: number }
+		| { kind: 'command'; text: string }
+		| { kind: 'said'; text: string; done: boolean }
+		| { kind: 'tool'; id: string; name: string; act: ReplayAct; target: string; note: string }
+		| {
+				kind: 'result';
+				id: string;
+				ok: boolean;
+				denied: boolean;
+				exit: number | null;
+				added: number;
+				removed: number;
+				files: number;
+				why: string;
+				/** The agent that was at work, by what Claude Code calls it. */
+				agent?: string;
+		  }
+		| { kind: 'mark'; what: 'compacted' | 'interrupted' | 'task' }
+		| { kind: 'other'; name: string }
+		// From here on only in the log of a conversation.
+		| { kind: 'turn'; mode: string | null }
+		| { kind: 'ended'; reason: string; text: string; cost?: number }
+		| { kind: 'wrote'; text: string; files: number; by: ReplayBy | null }
+		/** Those of one message follow each other. */
+		| { kind: 'piece'; text: string; message: string | null; parent?: string }
+		| {
+				kind: 'call';
+				id: string;
+				name: string;
+				act: ReplayAct;
+				target: string;
+				note: string;
+				added: number;
+				removed: number;
+				/** The call of the agent that does it. */
+				parent: string | null;
+		  }
+		| { kind: 'given'; id: string; target: string }
+		| { kind: 'asked'; id: string; call: string; name: string }
+		| { kind: 'question'; id: string; text: string }
+		| { kind: 'answered'; id: string; outcome: string; by: ReplayBy | null }
+		| { kind: 'terminal'; by: ReplayBy | null }
+		| { kind: 'back'; reason: string }
+		| { kind: 'mode'; mode: string }
+		| { kind: 'notice'; code: string; text: string }
+	);
+
+/** `owner`: the one whose conversation it is, or somebody it is shared with. `null`: the log
+ *  doesn't say. `name`: of the device. */
+export interface ReplayBy {
+	name: string | null;
+	owner: boolean | null;
+}
+
+export interface ReplayPage {
+	/** `gone`: there is no record. `elsewhere`: it leads out of Claude's own folder.
+	 *  `unusual`: there is none, and Claude was told to keep them somewhere else. Then those of a
+	 *  session in WSL (`wsl_record.rs`): `slow`: it didn't answer in time. */
+	status:
+		| 'ok'
+		| 'gone'
+		| 'elsewhere'
+		| 'unusual'
+		| 'noFolder'
+		| 'noWsl'
+		| 'noDistro'
+		| 'slow'
+		| 'wslFailed'
+		/** The session's is there, but none of this agent. */
+		| 'noAgent';
+	entries: ReplayEntry[];
+	next: number;
+	size: number;
+	/** It isn't the record that was read before: what came with it is all of it. */
+	restarted: boolean;
+	beginsLater: boolean;
+	keptDays: number;
+	/** Which log it is, for a conversation. */
+	epoch?: string;
+	/** What was last at work in this piece, by its own name. */
+	model?: string;
+	/** What all of it had cost by then, if Claude noted that in this piece. */
+	cost?: number;
+}
+
+/** A piece of a text, and how long all of it is. */
+export interface ReplayText {
+	text: string;
+	from: number;
+	all: number;
+}
+
+export interface ReplayDetail {
+	text: ReplayText;
+	input: ReplayText;
+	output: ReplayText;
+	errors: ReplayText;
+	firstLine: number | null;
+	files: {
+		path: string;
+		hunks: { oldStart: number; newStart: number; lines: string[] }[];
+		clipped: boolean;
+		/** Instead of `hunks`: what was replaced, if it isn't a new file, and what with. */
+		was?: string;
+		is?: string;
+	}[];
+	moreFiles: number;
+	pictures: number;
+	/** The names of what was sent along. */
+	sent?: string[];
+	/** Only the beginning of what came of it was kept. */
+	cut?: boolean;
+}
+
+/** Where the record of a session in WSL is. Looking at it starts WSL. */
+export interface ReplayInWsl {
+	/** `null`: the one that is the default. */
+	distro: string | null;
+	record: string;
+}
+
+/** An agent that the session had at work, by the call that began it. */
+export interface ReplayAgent {
+	call: string;
+	/** What Claude Code calls it, once it has said so. */
+	id: string | null;
+}
+
+/** The next entries of a session's record. A long one comes in pieces, up to `size`. */
+export const sessionReplayPage = (
+	sessionId: string,
+	from: number,
+	wsl: ReplayInWsl | null = null,
+	agent: ReplayAgent | null = null
+) => invoke<ReplayPage>('session_replay_page', { sessionId, from, wsl, agent });
+
+/** One step, with what came of it at `result`. `from`: where in its long text to begin. */
+export const sessionReplayStep = (
+	sessionId: string,
+	step: { off: number; part: number; result: number | null },
+	from = 0,
+	wsl: ReplayInWsl | null = null,
+	agent: ReplayAgent | null = null
+) => invoke<ReplayDetail>('session_replay_step', { sessionId, ...step, from, wsl, agent });
+
+/** A file as an edit left it. */
+export interface ReplayAfter {
+	path: string;
+	/** All of it, if that is known. */
+	whole: string | null;
+	/** Else what was changed. The places of one patch can be joined in one of these. */
+	parts: { was: string; is: string }[];
+}
+
+/** What a session in a terminal has cost so far, in dollars. `null`: not known. */
+export const sessionReplayCost = (sessionId: string) =>
+	invoke<number | null>('session_replay_cost', { sessionId });
+
+/** The files as an edit left them. The files themselves aren't looked at. */
+export const sessionReplayAfter = (
+	sessionId: string,
+	step: { off: number; part: number; result: number },
+	wsl: ReplayInWsl | null = null,
+	agent: ReplayAgent | null = null
+) => invoke<ReplayAfter[]>('session_replay_after', { sessionId, ...step, wsl, agent });
+
+/** The lines of the record in which `text` stands, piece by piece. */
+export const sessionReplaySearch = (
+	sessionId: string,
+	text: string,
+	from: number,
+	wsl: ReplayInWsl | null = null,
+	agent: ReplayAgent | null = null
+) =>
+	invoke<{ lines: number[]; next: number; size: number }>('session_replay_search', {
+		sessionId,
+		text,
+		from,
+		wsl,
+		agent,
+	});
+
+/** A session of Claude that Claude Code keeps a record of, whoever began it. */
+export interface PastSession {
+	session: string;
+	/** A title or how it began. `null`: only a hook told of it. */
+	name: string | null;
+	/** As the system spells it on which Claude ran. */
+	folder: string | null;
+	/** `null`: that wasn't asked, as it is in WSL or on another computer. */
+	there: boolean | null;
+	/** The folder is on another computer. */
+	away: boolean;
+	began: string | null;
+	ended: string | null;
+	/** ms: when something was last written to the record, as far as that is known. */
+	touched: number | null;
+	model: string | null;
+	cost: number | null;
+	wsl: ReplayInWsl | null;
+}
+
+export interface PastSessionsPage {
+	list: number;
+	/** It is another list than was asked for: what came before isn't of it. */
+	restarted: boolean;
+	rows: PastSession[];
+	next: number;
+	total: number;
+	keptDays: number;
+}
+
+/** The next piece of the list, newest first. Without `list` it is made anew. */
+export const pastSessionsPage = (list: number | null, from: number) =>
+	invoke<PastSessionsPage>('past_sessions_page', { list, from });
+
+/** The WSL distributions there are. Asking starts none. */
+export const pastSessionsWsl = () =>
+	invoke<{ running: string[]; asleep: string[] }>('past_sessions_wsl');
+
+/** Look for sessions in one of them, which starts it if it doesn't run. `true`: the list is another
+ *  now. */
+export const pastSessionsLookInWsl = (distro: string) =>
+	invoke<boolean>('past_sessions_look_in_wsl', { distro });
+
+/** When something was last written to a session's record, in ms. In WSL what was last heard of it:
+ *  this starts nothing. */
+export const pastSessionTouched = (sessionId: string, wsl: ReplayInWsl | null) =>
+	invoke<number | null>('past_session_touched', { sessionId, wsl });
+
+/** The same for a conversation, from Ikenga's own log. */
+export const conversationReplayPage = (sessionId: string, from: number) =>
+	invoke<ReplayPage>('conversation_replay_page', { sessionId, from });
+
+export const conversationReplayStep = (
+	sessionId: string,
+	step: { off: number; result: number | null },
+	from = 0
+) =>
+	invoke<ReplayDetail>('conversation_replay_step', {
+		sessionId,
+		off: step.off,
+		result: step.result,
+		from,
+	});
+
+export const conversationReplayAfter = (sessionId: string, off: number) =>
+	invoke<ReplayAfter[]>('conversation_replay_after', { sessionId, off });
+
+export const conversationReplaySearch = (sessionId: string, text: string, from: number) =>
+	invoke<{ lines: number[]; next: number; size: number }>('conversation_replay_search', {
+		sessionId,
+		text,
+		from,
+	});
 
 // ─── Chi seats (G-SEATS §9.2, WP-65) ──────────────────────────────────────────
 // A seat is a named, per-project slot (`seat:<project>/<name>`) that points at
@@ -6321,19 +6775,35 @@ export interface ChangedFile {
 	added: number | null;
 	removed: number | null;
 	opaque: 'binary' | 'large' | null;
-	/** `changing`: it is being written right now. */
-	lock: 'filter' | 'submodule' | 'repository' | 'conflict' | 'name' | 'changing' | null;
+	/** `changing`: it is being written right now. `held`: another program lets
+	 *  nobody read it. */
+	lock:
+		| 'filter'
+		| 'submodule'
+		| 'repository'
+		| 'conflict'
+		| 'name'
+		| 'changing'
+		| 'held'
+		/** On Windows. */
+		| 'link'
+		| null;
 	byPart: boolean;
 	parts: ChangePart[];
 }
 
 export interface ChangesView {
-	state: 'ready' | 'untracked' | 'inside' | 'unsupported';
+	/** `unsupported`: in a network folder or WSL, on Windows. */
+	state: 'ready' | 'untracked' | 'inside' | 'unsupported' | 'noGit';
+	/** A revert broke off in the middle of a file: its copy, to put back. */
+	interrupted?: { id: string; at: number; files: string[] };
 	branch: string | null;
 	detached: boolean;
 	head: string | null;
 	blocked: 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'conflict' | null;
 	identity: boolean;
+	/** A commit runs something of the project's or the person's. */
+	hooks?: boolean;
 	locked: boolean;
 	files: ChangedFile[];
 	staged: string;
@@ -6376,10 +6846,14 @@ export interface CommitRequest {
 export interface CommitProgress {
 	id: string;
 	state: 'running' | 'committed' | 'failed' | 'stopped' | 'timedOut';
-	/** `unsure`: it may have been made after all. */
-	reason: 'check' | 'signing' | 'moved' | 'git' | 'unsure' | null;
+	/** `unsure`: it may have been made after all. `locked`: see `lock`. */
+	reason: 'check' | 'signing' | 'moved' | 'git' | 'locked' | 'unsure' | null;
+	/** A lock of git's that is there after a commit that wasn't made. */
+	lock: string | null;
 	output: string;
 	seconds: number;
+	/** Seconds since something was last printed, while it runs. */
+	quiet: number;
 	oid: string | null;
 	files: number;
 	changedByHook: string[];
@@ -6414,7 +6888,7 @@ export interface SavedCopy {
 	at: number;
 	/** `overtaken`: it was written while a revert was replacing it. `swapped`: a
 	 *  page that was in use, from the studio. */
-	why: 'revert' | 'staged' | 'overtaken' | 'swapped' | 'restored';
+	why: 'revert' | 'staged' | 'overtaken' | 'swapped' | 'restored' | 'undo' | 'interrupted';
 	who: ChangeWho[];
 	files: string[];
 	/** Space it takes on disk. */
@@ -6505,6 +6979,9 @@ export const changesRevert = (root: string, items: ChangeItem[]) =>
 	invoke<ChangesReply>('changes_revert', { root, items });
 export const changesRestore = (root: string, copy: string) =>
 	invoke<ChangesReply>('changes_restore', { root, copy });
+/** Keep the files as a revert that broke off left them, and don't ask again. */
+export const changesLeaveInterrupted = (root: string, copy: string) =>
+	invoke<ChangesReply>('changes_leave_interrupted', { root, copy });
 export const changesStartTracking = (root: string) =>
 	invoke<ChangesReply>('changes_start_tracking', { root });
 /** Who a commit in a shared project says made it. `email` may be empty. */
@@ -6552,3 +7029,294 @@ export const pageCopyPutBack = (root: string, id: string, name: string) =>
 	invoke<string>('page_copy_put_back', { root, id, name });
 export const changesUndoCommit = (root: string, oid: string) =>
 	invoke<ChangesReply>('changes_undo_commit', { root, oid });
+
+// ─── Spending ─────────────────────────────────────────────────────────────────
+// What people and agents spend on AI in a calendar month, and the limits on it.
+// Amounts are US dollars, times epoch ms, months `YYYY-MM` where the host is.
+// `spending://changed` says that any of it changed.
+
+export type SpendState = 'ok' | 'near' | 'reached';
+export interface SpendLine {
+	id: string;
+	name: string;
+	spent_usd: number;
+	/** Runs whose cost isn't known; not in `spent_usd`. */
+	unpriced_runs: number;
+	/** `null`: no limit. */
+	limit_usd: number | null;
+	/** `ended`: their access to the server has ended, so it counts as zero. */
+	limit_source: 'default' | 'own' | 'ended' | null;
+	/** Allowed on top of the limit, this month only. */
+	extra_usd: number;
+	state: SpendState;
+}
+export interface SpendRequest {
+	id: string;
+	scope: 'person' | 'agent';
+	subject_id: string;
+	subject_name: string;
+	person_id: string;
+	spent_usd: number;
+	limit_usd: number;
+	month: string;
+	session_id: string | null;
+	asked_at: number;
+}
+export interface SpendingOverview {
+	month: string;
+	month_ends_at: number;
+	now: number;
+	can_manage: boolean;
+	me: string;
+	defaults: { person_usd: number | null; agent_usd: number | null };
+	total_usd: number;
+	/** The owner sees everyone; anyone else only themselves. */
+	people: SpendLine[];
+	agents: (SpendLine & { person_id: string })[];
+	providers: { provider: string; spent_usd: number; basis: 'reported' | 'worked_out' | 'mixed' }[];
+	/** The caller's own only, and in no other figure. */
+	own_sign_in_usd: number;
+	/** The owner sees all open ones; anyone else their own, to read. */
+	requests: SpendRequest[];
+}
+export type SpendLimit = { kind: 'amount'; usd: number } | { kind: 'none' } | { kind: 'default' };
+export type SpendDecision = { kind: 'allow'; extra_usd: number } | { kind: 'stay' };
+
+/** Without `month`, the current one. */
+export const spendingOverview = (month?: string) =>
+	invoke<SpendingOverview>('spending_overview', { month });
+/** `subjectId` null: the default of that scope. */
+export const spendingSetLimit = (
+	scope: 'person' | 'agent',
+	subjectId: string | null,
+	limit: SpendLimit
+) => invoke<void>('spending_set_limit', { scope, subject_id: subjectId, limit });
+export const spendingAnswer = (requestId: string, decision: SpendDecision) =>
+	invoke<void>('spending_answer', { request_id: requestId, decision });
+
+// ─── AI accounts ──────────────────────────────────────────────────────────────
+// One key per service for everyone on a server with accounts, and which account
+// each person's Claude, Codex and OpenCode run on. A key goes in and never comes
+// back: what is read is a name and its last four characters.
+// `ai-accounts://changed` says that any of it changed.
+
+/** Who a key is from. Each is for one program: Claude, Codex, OpenCode. */
+export type AiProvider = 'anthropic' | 'openai' | 'openrouter';
+/** The shared key, or the person's own sign-in. */
+export type AiAccount = 'shared' | 'own';
+export type SharedKeyUse =
+	| { kind: 'everyone' }
+	/** People, and agents as `<person>/<seat>`. */
+	| { kind: 'chosen'; people: string[]; agents: string[] };
+export interface SharedKey {
+	name: string;
+	last4: string;
+	added_at: number;
+	tested_at: number;
+	use: SharedKeyUse;
+	/** `refused`: the service turned the key down. */
+	state: 'working' | 'refused' | 'unreachable';
+	state_at: number;
+}
+export interface AiProviderAccount {
+	/** `null`: none is shared, or none the caller may use. */
+	shared: SharedKey | null;
+	me: { default: AiAccount; may_use_shared: boolean };
+}
+export interface AiAccounts {
+	/** This kind of server can share a key. */
+	available: boolean;
+	can_manage: boolean;
+	providers: Record<AiProvider, AiProviderAccount>;
+	/** To choose from. Empty for anyone but the owner. */
+	people: { id: string; name: string }[];
+	agents: { id: string; name: string; person_id: string }[];
+}
+export type AiKeyRefusal =
+	'subscription_token' | 'admin_key' | 'not_a_key' | 'refused' | 'unreachable';
+export type AiKeyTested =
+	{ ok: true; last4: string } | { ok: false; reason: AiKeyRefusal; message: string };
+
+export const aiAccounts = () => invoke<AiAccounts>('ai_accounts');
+/** Tries it once with a free call. Nothing is kept. */
+export const aiKeyTest = (provider: AiProvider, key: string) =>
+	invoke<AiKeyTested>('ai_key_test', { provider, key });
+/** Also replaces the key when one is shared already. */
+export const aiKeyShare = (
+	provider: AiProvider,
+	input: { name: string; key: string; use: SharedKeyUse }
+) => invoke<AiAccounts>('ai_key_share', { provider, ...input });
+export const aiKeyChange = (provider: AiProvider, input: { name?: string; use?: SharedKeyUse }) =>
+	invoke<AiAccounts>('ai_key_change', { provider, ...input });
+/** Ends the requests that use it, and erases the key. */
+export const aiKeyStop = (provider: AiProvider) => invoke<AiAccounts>('ai_key_stop', { provider });
+/** The caller's own default. */
+export const aiAccountDefault = (provider: AiProvider, account: AiAccount) =>
+	invoke<AiAccounts>('ai_account_default', { provider, account });
+
+// ─── Services: GitHub ─────────────────────────────────────────────────────────
+// One key for GitHub on a server with accounts, and what each person and agent
+// may do with it. Ikenga adds the key to what they send, so nobody has it. A
+// change that has to be asked for waits as a request. Changes arrive as
+// `ai-accounts://changed`.
+
+/** `ask`: changes wait until somebody answered. */
+export type ServiceLevel = 'look' | 'ask' | 'use';
+export interface ServiceGrant {
+	level: ServiceLevel;
+	/** As `owner/name`, in small letters. `null`: every project the key can see. */
+	repos: string[] | null;
+	ends_at: number | null;
+	ask_before_deleting: boolean;
+}
+export interface ServiceSubject {
+	scope: 'person' | 'agent';
+	/** A person, or an agent as `<person>/<seat>`. */
+	subject_id: string;
+}
+export type ServiceGranted = ServiceSubject & {
+	person_id: string;
+	name: string;
+	given_at: number;
+	/** The most an agent can have. `null`: its person has nothing. */
+	person_level: ServiceLevel | null;
+	week: { used: number; asked: number; refused: number };
+	last_used_at: number | null;
+} & (
+		| ({ ended: false } & ServiceGrant)
+		| { ended: true; level: null; repos: string[]; ends_at: number | null }
+	);
+/** A kind of change that needs no more asking in one project. */
+export type ServiceAlways = ServiceSubject & {
+	name: string;
+	/** "merge pull requests" */
+	words: string;
+	repo: string;
+	action: string;
+};
+export interface ServiceAsk {
+	id: string;
+	/** `use`: one change waits. `access`: somebody wants more. */
+	kind: 'use' | 'access';
+	person_id: string;
+	person_name: string;
+	/** `null`: the person, or a run of theirs without a name. */
+	agent_id: string | null;
+	agent_name: string | null;
+	repo: string | null;
+	/** Of `access`: what is asked for. */
+	level: ServiceLevel | null;
+	reason: string;
+	/** Of `use`: "merge pull request #212", after "wants to". */
+	words: string;
+	deletes: boolean;
+	asked_at: number;
+	ends_at: number;
+	state: 'waiting' | 'sending' | 'done' | 'denied' | 'unknown' | 'over';
+	answered_by: string | null;
+	answered_at: number | null;
+	/** What GitHub answered. */
+	status: number | null;
+	person_level: ServiceLevel | null;
+	can_answer: boolean;
+	can_always: boolean;
+	always_words: string | null;
+	/** Of `access`: what a yes gives, beside what is there already. */
+	would?: ServiceGrant;
+}
+export interface ServiceRequest extends ServiceAsk {
+	method: string | null;
+	path: string | null;
+	/** All of what is sent, to read. */
+	body: string | null;
+	answer_text: string | null;
+}
+export interface ServiceKey {
+	state: 'working' | 'refused' | 'unreachable';
+	state_at: number;
+	/** These are only for the owner. */
+	account?: string;
+	last4?: string;
+	added_at?: number;
+	added_by?: string | null;
+	tested_at?: number;
+}
+export interface Services {
+	/** This kind of server can give access to services. */
+	available: boolean;
+	can_manage: boolean;
+	key: ServiceKey | null;
+	/** What the caller may do. */
+	me: ServiceGrant | null;
+	/** The owner sees everybody's; anyone else their own and their agents'. */
+	grants: ServiceGranted[];
+	always: ServiceAlways[];
+	/** To choose from. Empty for anyone but the owner. */
+	people: { id: string; name: string; owner: boolean }[];
+	agents: { id: string; name: string; person_id: string }[];
+	asks: ServiceAsk[];
+}
+export type ServiceKeyRefusal = 'not_a_key' | 'refused' | 'unreachable';
+export type ServiceKeyTested =
+	| { ok: true; account: string; last4: string }
+	| { ok: false; reason: ServiceKeyRefusal; message: string };
+export type ServiceAnswer = 'once' | 'always' | 'deny' | 'give';
+
+export const services = () => invoke<Services>('services');
+/** Asks GitHub whose key it is. Nothing is kept. */
+export const serviceKeyTest = (key: string) =>
+	invoke<ServiceKeyTested>('service_key_test', { key });
+/** Also replaces the key that is there. */
+export const serviceConnect = (key: string) => invoke<Services>('service_connect', { key });
+export const serviceDisconnect = () => invoke<Services>('service_disconnect');
+/** The projects the key can see. `more`: there are more than these. */
+export const serviceRepos = () => invoke<{ repos: string[]; more: boolean }>('service_repos');
+/** In place of what the person or agent had. `askId`: the request it answers. */
+export const serviceGive = (to: ServiceSubject, grant: ServiceGrant, askId?: string) =>
+	invoke<Services>('service_give', { ...to, ...grant, ask_id: askId ?? null });
+/** All of it, or one kind of change that needed no more asking. */
+export const serviceEnd = (
+	{ scope, subject_id }: ServiceSubject,
+	always?: Pick<ServiceAlways, 'repo' | 'action'>
+) =>
+	invoke<Services>('service_end', {
+		scope,
+		subject_id,
+		...(always ? { repo: always.repo, action: always.action } : {}),
+	});
+/** The caller asks for more, for themselves. */
+export const serviceAsk = (repo: string | null, level: ServiceLevel, reason: string) =>
+	invoke<Services>('service_ask', { repo, level, reason });
+export const serviceRequest = (id: string) => invoke<ServiceRequest>('service_request', { id });
+export const serviceAnswer = (id: string, answer: ServiceAnswer) =>
+	invoke<Services>('service_answer', { id, answer });
+
+// ─── Agents ───────────────────────────────────────────────────────────────────
+// The agents a server with accounts knows of, and stopping one: everything it
+// can use goes at once, and comes back when it is allowed again. Changes arrive
+// as `ai-accounts://changed`.
+
+export interface AccessAgent {
+	/** `<person>/<seat>`, as everywhere else. */
+	id: string;
+	name: string;
+	person_id: string;
+	person: string;
+	mine: boolean;
+	stopped: {
+		at: number;
+		by: string | null;
+		by_me: boolean;
+		/** Whether the caller may allow it again. */
+		can_allow: boolean;
+	} | null;
+}
+export interface AccessAgents {
+	/** This kind of server can stop an agent. */
+	available: boolean;
+	/** The owner sees everybody's; anyone else their own. */
+	agents: AccessAgent[];
+}
+export const accessAgents = () => invoke<AccessAgents>('access_agents');
+export const accessAgentStop = (id: string) => invoke<AccessAgents>('access_agent_stop', { id });
+export const accessAgentAllow = (id: string) => invoke<AccessAgents>('access_agent_allow', { id });

@@ -34,7 +34,8 @@ describe.each([
 ])('%s over the preview cap', (_n, el) => {
 	it('shows the too-large plate with a Download button', async () => {
 		render(el());
-		expect(await screen.findByText(/too large to preview/)).toBeTruthy();
+		expect(await screen.findByText('Too large to preview')).toBeTruthy();
+		expect(screen.getByText('It is 95.4 MB. The limit is 25 MB.')).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Download' })).toBeTruthy();
 	});
 });

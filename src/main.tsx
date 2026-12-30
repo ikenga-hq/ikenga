@@ -10,11 +10,13 @@ import { installPersonOnly } from '@/lib/person-only';
 import { recoverStaleShell, registerServiceWorker } from '@/lib/pwa/register';
 import { isTauri } from '@/lib/transport';
 import { isDetachedWindow } from '@/lib/window/window-context';
+import { installStay } from '@/lib/window/stay';
 import { installZoom } from '@/lib/window/zoom';
 
 // Install console & error instrumentation immediately so logs are captured from frame 0
 installInstrumentation();
 installPersonOnly();
+installStay();
 
 // App zoom (⌘/⌃ +/-/0). Installed before either boot path so the persisted
 // level is applied while the first paint is still going up — restoring it

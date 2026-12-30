@@ -43,12 +43,12 @@ describe('the Project sidebar’s sections', () => {
 
 	it('moves a section, stepping over a hidden one', async () => {
 		render(<SidebarSections />);
-		expect(order()).toEqual(['files', 'artifacts', 'sessions']);
-		await userEvent.click(screen.getByRole('switch', { name: 'Show Artifacts' }));
-		await userEvent.click(screen.getByRole('button', { name: 'Move Sessions up' }));
-		expect(order()[0]).toBe('sessions');
+		expect(order()).toEqual(['files', 'sessions', 'artifacts']);
+		await userEvent.click(screen.getByRole('switch', { name: 'Show Sessions' }));
+		await userEvent.click(screen.getByRole('button', { name: 'Move Artifacts up' }));
+		expect(order()[0]).toBe('artifacts');
 		expect(
-			screen.getByRole<HTMLButtonElement>('button', { name: 'Move Sessions up' }).disabled
+			screen.getByRole<HTMLButtonElement>('button', { name: 'Move Artifacts up' }).disabled
 		).toBe(true);
 	});
 

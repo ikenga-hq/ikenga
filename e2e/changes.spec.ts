@@ -185,6 +185,8 @@ test('committed: names what was seen, says what happened, and can be undone', as
 		reason: null,
 		output: 'bun run lint\n',
 		seconds: 3,
+		quiet: 0,
+		lock: null,
 		oid: null,
 		files: 4,
 		changedByHook: [],
@@ -206,6 +208,13 @@ test('committed: names what was seen, says what happened, and can be undone', as
 		staged: FULL.staged,
 		files: [MIGRATION, ROUND, LONG, TEST].map((f) => ({ path: f.path, seen: f.seen })),
 	});
+	const asking = tab(page).getByText('A program may be asking something');
+	await expect(asking).toHaveCount(0);
+	await setMockResponse(page, 'changes_commit_progress', { ...progress, quiet: 24, seconds: 27 });
+	await expect(asking).toBeVisible();
+	await shot(page, testInfo, 'changes-commit-quiet.png');
+	await setMockResponse(page, 'changes_commit_progress', progress);
+	await expect(asking).toHaveCount(0);
 	await page.getByRole('button', { name: 'Stop', exact: true }).click();
 	await expect.poll(() => sent(page, 'changes_commit_stop')).toHaveLength(1);
 
@@ -446,7 +455,11 @@ test('nothing to commit, no git, part of a larger project, and a failed read', a
 		state: 'unsupported',
 		branch: null,
 	});
-	await expect(tab(page)).toContainText('Changes isn’t available on Windows yet');
+	await expect(tab(page)).toContainText('Changes doesn’t work in this folder yet');
+	await setMockResponse(page, 'changes_view', { ...changes([]), state: 'noGit', branch: null });
+	await expect(tab(page)).toContainText('Git isn’t installed on this computer');
+	await setMockResponse(page, 'changes_view', FULL);
+	await page.getByRole('button', { name: 'Look again' }).click();
 
 	// A failed read is not an empty list: what was there stays, with its age.
 	await setMockResponse(page, 'changes_view', FULL);
@@ -455,6 +468,85 @@ test('nothing to commit, no git, part of a larger project, and a failed read', a
 	await expect(tab(page).getByRole('alert')).toContainText('Couldn’t read git changes');
 	await expect(tab(page).getByRole('alert')).toContainText('The last check was at');
 	await expect(row(page, 'STATUS.md')).toBeVisible();
+});
+
+test('a project that is never read says why, and offers no second try', async ({
+	page,
+}, testInfo) => {
+	await boot(page, { changes_view: { __error: '`.git` points outside the readable roots' } });
+	const why = 'Its git folder is outside the folders Ikenga may open';
+	await expect(tab(page)).toContainText(why);
+	await expect(tab(page).getByRole('button', { name: 'Try again' })).toHaveCount(0);
+	// The same in the sidebar.
+	await page.getByRole('tab', { name: 'Changed' }).click();
+	const files = page.locator('[data-changed-files-why]');
+	await expect(files).toContainText(why);
+	await shot(page, testInfo, 'changes-never.png');
+	await expect(files.getByRole('button')).toHaveCount(0);
+});
+
+for (const mode of ['dark', 'light'] as const) {
+	test(`a link, and a file that another program has open, are said (${mode})`, async ({
+		page,
+	}, testInfo) => {
+		const files = FULL.files.map((f) => ({ ...f }));
+		const link = files.find((f) => f.path.endsWith('STATUS.md'));
+		if (link)
+			Object.assign(link, { lock: 'link', byPart: false, parts: [], added: null, removed: null });
+		const view = { ...FULL, files };
+		await boot(page, { changes_view: view }, mode);
+		await row(page, 'STATUS.md').locator('[data-row-main]').first().click();
+		await expect(tab(page)).toContainText('A link. Stage or revert it in a terminal.');
+		await shot(page, testInfo, `changes-windows-link-${mode}.png`);
+
+		await page.getByRole('button', { name: 'More for @review' }).click();
+		await page.getByRole('menuitem', { name: 'Revert all…' }).click();
+		const ask = page.getByRole('dialog', { name: 'Revert everything @review changed?' });
+		await expect(ask).toBeVisible();
+		await shot(page, testInfo, `changes-windows-revert-${mode}.png`);
+		await setMockResponse(page, 'changes_revert', {
+			view,
+			refused: {
+				code: 'inUse',
+				path: 'src/round.test.ts',
+				message: 'src/round.test.ts is open in another program. Close it there, then try again.',
+			},
+		});
+		await ask.getByRole('button', { name: /^Revert/ }).click();
+		await expect(ask).toHaveCount(0);
+		await expect(tab(page)).toContainText('is open in another program. Close it there');
+		await shot(page, testInfo, `changes-windows-open-${mode}.png`);
+	});
+}
+
+for (const mode of ['dark', 'light'] as const) {
+	test(`a revert that broke off is offered to be put back (${mode})`, async ({
+		page,
+	}, testInfo) => {
+		const interrupted = { id: 'e'.repeat(32), at: Date.now() - 60_000, files: ['src/round.ts'] };
+		await boot(page, { changes_view: { ...FULL, interrupted } }, mode);
+		const told = tab(page).getByRole('alert').filter({ hasText: 'A revert was interrupted' });
+		await expect(told).toContainText('round.ts may be half written.');
+		await shot(page, testInfo, `changes-interrupted-${mode}.png`);
+		await setMockResponse(page, 'changes_leave_interrupted', { view: FULL });
+		await setMockResponse(page, 'changes_restore', { view: FULL });
+		await setMockResponse(page, 'changes_view', FULL);
+		const [button, asked] =
+			mode === 'dark'
+				? (['Put back', 'changes_restore'] as const)
+				: (['Leave as it is', 'changes_leave_interrupted'] as const);
+		await told.getByRole('button', { name: button }).click();
+		await expect.poll(() => sent(page, asked)).toHaveLength(1);
+		expect((await sent(page, asked))[0].copy).toBe(interrupted.id);
+		await expect(told).toHaveCount(0);
+	});
+}
+
+test('says when a commit runs hooks', async ({ page }, testInfo) => {
+	await boot(page, { changes_view: { ...FULL, hooks: true } });
+	await page.getByLabel('Message').fill('Settle splits');
+	await expect(tab(page)).toContainText('This project has hooks that run at a commit.');
+	await shot(page, testInfo, 'changes-hooks.png');
 });
 
 test('a merge under way and a detached HEAD are explained', async ({ page }) => {

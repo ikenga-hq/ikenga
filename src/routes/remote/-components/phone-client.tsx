@@ -16,9 +16,13 @@ import {
 } from 'lucide-react';
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 
+import { hasOwnAnswer, OwnAnswer } from '@/components/own-answer';
 import { AskCard } from '@/conversation/ask-card';
 import { Conversation } from '@/conversation/conversation';
+import { EngineLogo, engineName } from '@/conversation/engine-logo';
 import { NewConversation } from '@/conversation/new-conversation';
+import { sessionStore } from '@/conversation/session-store';
+import { StateMark } from '@/conversation/state-mark';
 import {
 	type AccessStatus,
 	disabledReason,
@@ -28,17 +32,16 @@ import {
 import { asKnownNotificationAction } from '@/lib/notifications/action-kind';
 import { OPEN_NOTIFICATIONS_EVENT } from '@/lib/pwa/deeplink';
 import { useOnline } from '@/lib/pwa/use-online';
+import { formatRelativeTime } from '@/lib/relative-time';
+import { spendAskOf } from '@/lib/spending';
 import {
 	type FoundMessage,
 	type NotificationRow,
 	notificationsMarkRead,
 	type Project,
 } from '@/lib/tauri-cmd';
-import { formatRelativeTime } from '@/lib/relative-time';
 import type { SessionRow } from '@/lib/transport/chat-client';
-import { EngineLogo, engineName } from '@/conversation/engine-logo';
-import { sessionStore } from '@/conversation/session-store';
-import { StateMark } from '@/conversation/state-mark';
+import { useConversationSearch } from '@/shell/conversations/search';
 import {
 	conversationTitle,
 	inProject,
@@ -46,7 +49,6 @@ import {
 	rememberSessionKind,
 	useConversations,
 } from '@/shell/conversations/store';
-import { useConversationSearch } from '@/shell/conversations/search';
 import { useConversationSync } from '@/shell/conversations/sync';
 import { D05_FOCUS } from '@/shell/people/focus';
 import { InstallHint } from '@/shell/pwa/install-hint';
@@ -657,6 +659,19 @@ function AskItem({
 	);
 	const open = sessionId ? () => onSession(sessionId) : undefined;
 
+	if (hasOwnAnswer(row)) {
+		return (
+			<Item title={spendAskOf(row) ? 'Spending' : 'GitHub'}>
+				<Line>{row.title}</Line>
+				{row.body && <Line>{row.body}</Line>}
+				{row.can_decide === false ? (
+					<Line>Waiting for the owner to answer.</Line>
+				) : (
+					<OwnAnswer touch row={row} onAnswered={onChanged} />
+				)}
+			</Item>
+		);
+	}
 	if (isQuestion) {
 		return frame(
 			<>

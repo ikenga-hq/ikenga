@@ -9,7 +9,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use rand::RngCore;
@@ -19,6 +19,7 @@ use zeroize::Zeroizing;
 
 use super::safe_fs::{chown_fd, Dir};
 use super::secrets_kek::{existing_stores, KekOwner, SecretsKek, HEADER};
+use super::shared_key;
 use super::OperatorRoot;
 use crate::access::audit::AuditVia;
 use crate::secrets::principal_store::{
@@ -272,6 +273,8 @@ pub fn discover_store_principals(root: &OperatorRoot) -> io::Result<Vec<String>>
             if let Some(p_id) = rel.components().next() {
                 principals.push(p_id.as_os_str().to_string_lossy().to_string());
             }
+        } else {
+            principals.push(shared_key::STORE_ID.to_string());
         }
     }
     principals.sort();
@@ -279,8 +282,18 @@ pub fn discover_store_principals(root: &OperatorRoot) -> io::Result<Vec<String>>
     Ok(principals)
 }
 
-fn open_secrets_dir(principals_dir: &Dir, principal_id: &str) -> io::Result<Dir> {
-    let p_dir = principals_dir.open_dir(OsStr::new(principal_id))?;
+/// Where the stores are.
+struct Stores {
+    principals: Dir,
+    operator_dir: PathBuf,
+}
+
+fn open_secrets_dir(stores: &Stores, principal_id: &str) -> io::Result<Dir> {
+    if principal_id == shared_key::STORE_ID {
+        let dir = fs::canonicalize(stores.operator_dir.join(shared_key::DIR))?;
+        return Dir::open_no_symlinks(&dir)?.open_dir(OsStr::new("secrets"));
+    }
+    let p_dir = stores.principals.open_dir(OsStr::new(principal_id))?;
     let data_dir = p_dir.open_dir(OsStr::new("data"))?;
     data_dir.open_dir(OsStr::new("secrets"))
 }
@@ -434,7 +447,7 @@ async fn record_rotation_audit(pool: &SqlitePool, stores_count: usize, via: Audi
 /// Re-wrap one principal's store from `from` to `to`. Idempotent: a store
 /// already under `to` is left alone.
 fn rewrap_one(
-    principals_dir: &Dir,
+    stores: &Stores,
     principal_id: &str,
     from: &SecretsKek,
     to: &SecretsKek,
@@ -445,7 +458,7 @@ fn rewrap_one(
     let to_key = to
         .wrap_key_for_str(principal_id)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let secrets_dir = open_secrets_dir(principals_dir, principal_id)
+    let secrets_dir = open_secrets_dir(stores, principal_id)
         .with_context(|| format!("open the secret store of principal {principal_id}"))?;
     rewrap_store(&secrets_dir, principal_id, &from_key, &to_key)
 }
@@ -455,16 +468,16 @@ fn rewrap_one(
 /// exactly as it was. If a store can't be moved back, the journal stays and
 /// a rerun resumes the rotation instead.
 fn roll_back(
-    operator_dir: &Path,
-    principals_dir: &Dir,
+    stores: &Stores,
     journal: &RotationJournal,
     current: &SecretsKek,
     next: &SecretsKek,
     next_kek_path: &Path,
     cause: anyhow::Error,
 ) -> anyhow::Error {
+    let operator_dir = stores.operator_dir.as_path();
     for principal_id in journal.stores_completed.iter().rev() {
-        if let Err(e) = rewrap_one(principals_dir, principal_id, next, current) {
+        if let Err(e) = rewrap_one(stores, principal_id, next, current) {
             return cause.context(format!(
                 "secrets KEK rotation failed, and moving principal {principal_id} back to the \
                  current KEK failed too ({e:#}). The rotation journal is kept: fix the cause and \
@@ -570,17 +583,19 @@ async fn run(
     };
 
     let principals_dir_canon = fs::canonicalize(root.principals_dir())?;
-    let principals_dir = Dir::open_no_symlinks(&principals_dir_canon)?;
+    let stores = Stores {
+        principals: Dir::open_no_symlinks(&principals_dir_canon)?,
+        operator_dir: operator_dir.clone(),
+    };
 
     if journal.stage == RotationStage::Rewrapping {
         let current_kek = SecretsKek::load(&current_kek_path, owner)?;
         let next_kek = SecretsKek::load(&next_kek_path, owner)?;
 
         while let Some(principal_id) = journal.stores_pending.first().cloned() {
-            if let Err(e) = rewrap_one(&principals_dir, &principal_id, &current_kek, &next_kek) {
+            if let Err(e) = rewrap_one(&stores, &principal_id, &current_kek, &next_kek) {
                 return Err(roll_back(
-                    &operator_dir,
-                    &principals_dir,
+                    &stores,
                     &journal,
                     &current_kek,
                     &next_kek,
@@ -615,7 +630,7 @@ async fn run(
             let nxt_key = next_kek
                 .wrap_key_for_str(principal_id)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
-            let secrets_dir = open_secrets_dir(&principals_dir, principal_id)?;
+            let secrets_dir = open_secrets_dir(&stores, principal_id)?;
             verify_store(&secrets_dir, principal_id, &nxt_key)?;
         }
 
@@ -717,9 +732,7 @@ async fn resume_if_interrupted_as(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::secrets::principal_store::{ENVELOPE_FILENAME, VALUES_FILENAME};
     use crate::server::operator::{open_accounts, Opener, Ownership};
-    use std::collections::BTreeMap;
 
     struct TestFixture {
         _tmp: tempfile::TempDir,
@@ -808,6 +821,66 @@ mod tests {
         assert!(!fx.root.operator_dir().join(JOURNAL_FILENAME).exists());
         assert!(!fx.root.operator_dir().join(OLD_KEK_FILENAME).exists());
         assert!(!fx.root.operator_dir().join(NEXT_KEK_FILENAME).exists());
+    }
+
+    /// The key everyone shares is in a store of the server's own, and goes
+    /// along with everyone else's.
+    #[tokio::test]
+    async fn the_shared_key_goes_along() {
+        use crate::access::ai_key::{tests::KEY as SHARED, Vault};
+        use std::os::unix::fs::PermissionsExt;
+
+        let fx = TestFixture::new().await;
+        let vault = || {
+            let (root, pool) = (fx.root.clone(), fx.pool.clone());
+            shared_key::SharedKeyVault::new(root, KekOwner::Any, pool)
+        };
+        assert_eq!(vault().get("key-1").await.unwrap(), None);
+        assert!(!fx.root.operator_dir().join(shared_key::DIR).exists());
+
+        let key = crate::access::ai_key::tests::key();
+        vault().put("key-0", &key).await.unwrap();
+        vault().put("key-1", &key).await.unwrap();
+        vault().keep_only(&["key-1".into()]).await.unwrap();
+        assert_eq!(vault().get("key-0").await.unwrap(), None);
+        assert_eq!(vault().get("key-1").await.unwrap().as_deref(), Some(SHARED));
+        fx.create_store("p-ada", &[("API_KEY", "ada-secret-123")]);
+
+        let half = CrashSimulation::DuringRewrapAfter(1);
+        let e = execute_or_resume(&fx.root, KekOwner::Any, "cli", half).await;
+        assert!(e.is_err());
+        let summary = execute_or_resume(&fx.root, KekOwner::Any, "cli", CrashSimulation::None)
+            .await
+            .unwrap();
+        assert!(summary.was_resumed);
+        assert_eq!(vault().get("key-1").await.unwrap().as_deref(), Some(SHARED));
+        assert!(fx.get_secret("p-ada", "API_KEY").is_some());
+
+        // Sealed on disk, and nobody else gets as far as the files.
+        let mut dirs = vec![fx.root.operator_dir().join(shared_key::DIR)];
+        let mode = fs::metadata(&dirs[0]).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        let mut files = 0;
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                files += 1;
+                let bytes = fs::read(&path).unwrap();
+                let found = bytes.windows(SHARED.len()).any(|w| w == SHARED.as_bytes());
+                assert!(!found, "{path:?}");
+            }
+        }
+        assert!(files > 0);
+
+        // Without its lock there is no new one: the old key would be lost.
+        fs::remove_file(SecretsKek::path(&fx.root.operator_dir())).unwrap();
+        fs::remove_dir_all(fx.root.principals_dir().join("p-ada")).unwrap();
+        assert!(vault().get("key-1").await.is_err());
+        assert!(vault().put("k2", &key).await.is_err());
     }
 
     #[tokio::test]

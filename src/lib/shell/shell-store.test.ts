@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
 	ACTIVITY_MODES,
-	createDefaultExplorerSections,
+	createEarlierExplorerSections,
 	type CoreMode,
 	createDefaultOnboardingState,
 	dedupeRoots,
@@ -335,12 +335,12 @@ describe('shell-store v16 (G-STATE)', () => {
 			expect(s.activeProject).toEqual({ id: 'default', root_path: null, extra_roots: [] });
 			expect(s.explorerSections).toEqual([
 				{ id: 'files', source: 'shell', order: 0, collapsed: false },
-				{ id: 'artifacts', source: 'shell', order: 1, collapsed: false },
-				{ id: 'sessions', source: 'shell', order: 2, collapsed: false },
-				{ id: 'ngwa-project', source: 'shell', order: 3, collapsed: true },
-				{ id: 'automations', source: 'shell', order: 4, collapsed: false },
-				{ id: 'todos', source: 'shell', order: 5, collapsed: true },
-				{ id: 'scratchpads', source: 'shell', order: 6, collapsed: true },
+				{ id: 'sessions', source: 'shell', order: 1, collapsed: false },
+				{ id: 'artifacts', source: 'shell', order: 2, collapsed: false },
+				{ id: 'todos', source: 'shell', order: 3, collapsed: true },
+				{ id: 'scratchpads', source: 'shell', order: 4, collapsed: true },
+				{ id: 'automations', source: 'shell', order: 5, collapsed: false },
+				{ id: 'ngwa-project', source: 'shell', order: 6, collapsed: true },
 				{ id: 'views', source: 'shell', order: 7, collapsed: true },
 			]);
 			expect(s.companion).toEqual({ activeTarget: { kind: 'new', engine_id: null } });
@@ -381,7 +381,7 @@ describe('shell-store v16 (G-STATE)', () => {
 		expect(s.carriedRoots).toEqual([]);
 		expect(s.activeProject.extra_roots).toEqual([]);
 		expect(s.onboarding).toEqual(createDefaultOnboardingState());
-		expect(s.explorerSections).toEqual(createDefaultExplorerSections());
+		expect(s.explorerSections).toEqual(createEarlierExplorerSections());
 		expect(localStorage.getItem(BACKUP_KEY)).not.toBeNull();
 	});
 
@@ -494,17 +494,17 @@ describe('shell-store v16 (G-STATE)', () => {
 		st().setExplorerSectionCollapsed('todos', false);
 		expect(st().explorerSections.find((x) => x.id === 'todos')!.collapsed).toBe(false);
 
-		st().moveExplorerSection('artifacts', -1);
+		st().moveExplorerSection('sessions', -1);
 		expect(
 			st()
 				.explorerSections.map((x) => x.id)
 				.slice(0, 2)
-		).toEqual(['artifacts', 'files']);
+		).toEqual(['sessions', 'files']);
 		expect(st().explorerSections.map((x) => x.order)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
 
 		// Moving past either end is a no-op.
 		const snapshot = st().explorerSections;
-		st().moveExplorerSection('artifacts', -1);
+		st().moveExplorerSection('sessions', -1);
 		st().moveExplorerSection('views', 1);
 		expect(st().explorerSections).toBe(snapshot);
 	});
@@ -513,22 +513,36 @@ describe('shell-store v16 (G-STATE)', () => {
 		const { useShellStore } = await freshStore();
 		const st = () => useShellStore.getState();
 		const ids = () => st().explorerSections.map((x) => x.id);
-		st().setExplorerSectionHidden('artifacts', true);
-		expect(st().explorerSections.find((x) => x.id === 'artifacts')!.hidden).toBe(true);
+		st().setExplorerSectionHidden('sessions', true);
+		expect(st().explorerSections.find((x) => x.id === 'sessions')!.hidden).toBe(true);
 
-		// Shown order is files, sessions, …: one move puts sessions above files.
-		st().moveExplorerSection('sessions', -1);
-		expect(ids().slice(0, 3)).toEqual(['sessions', 'artifacts', 'files']);
+		// Shown order is files, artifacts, …: one move puts artifacts above files.
+		st().moveExplorerSection('artifacts', -1);
+		expect(ids().slice(0, 3)).toEqual(['artifacts', 'sessions', 'files']);
 
 		// With only hidden sections beyond it, a move is a no-op.
 		st().setExplorerSectionHidden('views', true);
 		const snapshot = st().explorerSections;
-		st().moveExplorerSection('scratchpads', 1);
+		st().moveExplorerSection('ngwa-project', 1);
 		expect(st().explorerSections).toBe(snapshot);
 
 		// Shown again: the flag is gone, not `false`.
-		st().setExplorerSectionHidden('artifacts', false);
-		expect(st().explorerSections.find((x) => x.id === 'artifacts')).not.toHaveProperty('hidden');
+		st().setExplorerSectionHidden('sessions', false);
+		expect(st().explorerSections.find((x) => x.id === 'sessions')).not.toHaveProperty('hidden');
+	});
+
+	it('without settings to read, who was here keeps the order, and who is new the new one', async () => {
+		const first = async () =>
+			(await freshStore()).useShellStore.getState().explorerSections.map((x) => x.id)[1];
+		localStorage.setItem(KEY, JSON.stringify({ state: { activeMode: 'chi' }, version: 17 }));
+		expect(await first()).toBe('artifacts');
+		expect(await first()).toBe('artifacts');
+
+		localStorage.clear();
+		const { useShellStore } = await freshStore();
+		useShellStore.getState().setActiveMode('chi');
+		expect(localStorage.getItem(KEY)).not.toBeNull();
+		expect(await first()).toBe('sessions');
 	});
 
 	it('v17 keeps user settings in memory but removes them from the persisted blob', async () => {
@@ -597,6 +611,6 @@ describe('normalizeMode / dedupeRoots', () => {
 			7,
 			' /b',
 		]);
-		expect(migrated.explorerSections).toEqual(createDefaultExplorerSections());
+		expect(migrated.explorerSections).toEqual(createEarlierExplorerSections());
 	});
 });

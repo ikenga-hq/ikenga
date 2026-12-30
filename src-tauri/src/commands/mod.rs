@@ -11,6 +11,7 @@ pub mod changes;
 pub mod actions;
 pub mod activity_bar;
 pub mod agent_ops;
+pub mod ai_accounts;
 // WP-72: app lock (D-05 `locked`) — idle / Lock now / PIN unlock.
 pub mod app_lock;
 pub mod backup;
@@ -31,6 +32,7 @@ pub mod fs;
 pub mod fs_roots;
 pub mod identity;
 pub mod iyke;
+pub(crate) mod key_log;
 pub mod ngwa;
 pub mod notifications;
 // WP-54 OS-wide shortcuts (G-ACTIONS §6): the global-shortcut plugin, its
@@ -61,10 +63,11 @@ pub mod runtime;
 pub mod scaffold;
 pub mod screenshot;
 pub mod secrets;
+pub mod services;
 pub mod sessions;
 pub mod settings_kv;
 pub mod skill_roster;
-pub mod spike;
+pub mod spending;
 pub mod studio_threads;
 pub mod supabase_config;
 pub mod trust;
@@ -97,7 +100,7 @@ pub use backup::{
 pub use bg_spike::{bg_spike_reply, bg_spike_run, new_state as new_bg_spike_state};
 pub use chi::{chi_cancel, chi_list, chi_resume, chi_run, chi_status, ChiCache, ChiRuntime};
 pub use claude::{
-    claude_list_sessions, claude_read_jsonl, session_cancel, session_destroy, session_destroy_all,
+    claude_read_jsonl, session_cancel, session_destroy, session_destroy_all,
     session_ensure, session_send, session_tool_result,
 };
 pub use claude_config::{
@@ -200,7 +203,6 @@ pub use settings_kv::{
     settings_set, settings_write_field,
 };
 pub use skill_roster::{atelier_file_read, atelier_file_write};
-pub use spike::{spike_grant_fs_read, spike_setup_test_file};
 pub use studio_threads::{
     studio_message_append, studio_message_list, studio_thread_delete, studio_thread_get,
     studio_thread_get_or_create, studio_thread_list_recent,

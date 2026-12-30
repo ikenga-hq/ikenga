@@ -443,7 +443,7 @@ test.describe('explorer (WP-04)', () => {
 		}
 
 		// Explorer top header controls
-		await expect(explorer.getByTestId('explorer-project-chip')).toBeVisible();
+		await expect(explorer.getByRole('button', { name: /^Project:/ })).toHaveCount(0);
 		await expect(
 			explorer.getByRole('button', { name: /Collapse all sections|Restore sections/ })
 		).toBeVisible();
@@ -462,8 +462,7 @@ test.describe('explorer (WP-04)', () => {
 
 	test('project switcher popover lists projects and switches active project', async ({ page }) => {
 		await bootRail(page);
-		const explorer = page.getByRole('navigation', { name: 'Explorer sidebar' });
-		const chip = explorer.getByTestId('explorer-project-chip');
+		const chip = page.getByTestId('title-project-chip');
 		await chip.click();
 
 		// Popover appears with available projects

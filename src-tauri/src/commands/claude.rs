@@ -14,9 +14,10 @@
 //!  - `session_ensure` / `session_send` / `session_tool_result` /
 //!    `session_cancel` / `session_destroy` / `session_destroy_all` — chat
 //!    lifecycle.
-//!  - `claude_list_sessions` — scans `~/.claude/projects/**` and summarizes
-//!    every `.jsonl` it finds.
 
+use crate::server::shared::claude_sessions::past;
+use crate::server::shared::claude_sessions::replay::{self, Place};
+use crate::server::shared::claude_sessions::wsl_record::InWsl;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -28,12 +29,7 @@ use crate::claude::{
     projects_root,
     session::{cancel_streaming, send_tool_result, send_user_message, SessionOpts, SessionsState},
 };
-/// `claude_list_sessions`' wire type. Lives in the ungated
-/// `server::shared::claude_sessions` (WP-19 slice 5b) with the scan, so the
-/// daemon arm serializes the same shape.
-pub use crate::server::shared::claude_sessions::SessionSummary;
-use crate::server::shared::claude_sessions::{list_sessions, locate_jsonl_in_roots};
-use crate::server::shared::projects::FsReach;
+use crate::server::shared::claude_sessions::locate_jsonl_in_roots;
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -60,18 +56,6 @@ pub struct ClaudeOpts {
 }
 
 #[tauri::command]
-pub async fn claude_list_sessions(
-    #[allow(non_snake_case)] projectDir: Option<String>,
-    limit: Option<usize>,
-) -> Result<Vec<SessionSummary>, String> {
-    let root = projects_root().ok_or_else(|| "HOME unset".to_string())?;
-    // The scan (two-phase: mtime sort, then summarize the newest `limit`) is
-    // the shared core the daemon arm also calls; the desktop follows paths as
-    // it always has.
-    list_sessions(&root, projectDir.as_deref(), limit, FsReach::Follow)
-}
-
-#[tauri::command]
 pub async fn claude_read_jsonl(
     app: AppHandle,
     #[allow(non_snake_case)] sessionId: String,
@@ -86,6 +70,121 @@ pub async fn claude_read_jsonl(
         }
         None => events,
     })
+}
+
+// ─── what a session did (`claude_sessions::replay`) ──────────────────────────
+
+#[tauri::command]
+pub async fn session_replay_page(
+    session_id: String,
+    from: u64,
+    wsl: Option<InWsl>,
+    agent: Option<replay::Agent>,
+) -> Result<replay::Page, String> {
+    replay_in(wsl, agent, move |place| replay::page(place, &session_id, from)).await
+}
+
+#[tauri::command]
+pub async fn session_replay_step(
+    session_id: String,
+    off: u64,
+    part: u32,
+    result: Option<u64>,
+    from: Option<usize>,
+    wsl: Option<InWsl>,
+    agent: Option<replay::Agent>,
+) -> Result<replay::Detail, String> {
+    let from = from.unwrap_or(0);
+    let step = move |place: Place<'_>| replay::detail(place, &session_id, off, part, result, from);
+    replay_in(wsl, agent, step).await
+}
+
+#[tauri::command]
+pub async fn session_replay_after(
+    session_id: String,
+    off: u64,
+    part: u32,
+    result: u64,
+    wsl: Option<InWsl>,
+    agent: Option<replay::Agent>,
+) -> Result<Vec<replay::After>, String> {
+    let after = move |place: Place<'_>| replay::after(place, &session_id, off, part, result);
+    replay_in(wsl, agent, after).await
+}
+
+/// What the session has cost so far, if its statusline ever said so.
+#[tauri::command]
+pub async fn session_replay_cost(
+    db: tauri::State<'_, std::sync::Arc<crate::db::PaDb>>,
+    session_id: String,
+) -> Result<Option<f64>, String> {
+    crate::server::shared::session_costs::of(&db, &session_id).await
+}
+
+#[tauri::command]
+pub async fn session_replay_search(
+    session_id: String,
+    text: String,
+    from: u64,
+    wsl: Option<InWsl>,
+    agent: Option<replay::Agent>,
+) -> Result<replay::FoundIn, String> {
+    replay_in(wsl, agent, move |place| replay::search(place, &session_id, &text, from)).await
+}
+
+// ─── the list of past sessions (`claude_sessions::past`) ─────────────────────
+
+type Db<'a> = tauri::State<'a, std::sync::Arc<crate::db::PaDb>>;
+
+/// The next piece of the list. Without `list` it is made anew.
+#[tauri::command]
+pub async fn past_sessions_page(
+    db: Db<'_>,
+    cache: State<'_, super::chi::ChiCache>,
+    list: Option<u64>,
+    from: Option<usize>,
+) -> Result<past::Page, String> {
+    let root = projects_root().ok_or("your home folder isn't known")?;
+    past::page(&db, &root, Some(&cache.cache_dir()), list, from.unwrap_or(0)).await
+}
+
+/// The WSL distributions there are, and which of them run. This starts none.
+#[tauri::command]
+pub async fn past_sessions_wsl() -> Result<past::wsl::Distros, String> {
+    Ok(past::wsl::distros().await)
+}
+
+/// Look for sessions in one of them, which starts it if it doesn't run. `true`: another list is
+/// to be had now.
+#[tauri::command]
+pub async fn past_sessions_look_in_wsl(db: Db<'_>, distro: String) -> Result<bool, String> {
+    past::wsl::look(&db, &distro).await
+}
+
+/// When something was last written to a session's record, in ms.
+#[tauri::command]
+pub async fn past_session_touched(
+    db: Db<'_>,
+    session_id: String,
+    wsl: Option<InWsl>,
+) -> Result<Option<i64>, String> {
+    let root = projects_root().ok_or("your home folder isn't known")?;
+    past::touched(&db, &root, &session_id, wsl).await
+}
+
+/// On a thread of its own: a record can be hundreds of megabytes, and WSL may have to start.
+async fn replay_in<T: Send + 'static>(
+    wsl: Option<InWsl>,
+    agent: Option<replay::Agent>,
+    f: impl FnOnce(Place<'_>) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let root = projects_root().ok_or("your home folder isn't known")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let place = wsl.as_ref().map_or(Place::Here(&root), Place::Wsl);
+        f(agent.as_ref().map_or(place, |a| Place::Agent(&place, a)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 // ─── Session-as-object commands ──────────────────────────────────────────────

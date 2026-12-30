@@ -96,6 +96,7 @@ export function VersionActs({
 	children?: ReactNode;
 }) {
 	const may = useMay();
+	const canPut = may.write;
 	const readAgain = useReadAgain(root);
 	const [busy, setBusy] = useState(false);
 	const [asked, setAsked] = useState(false);
@@ -104,7 +105,7 @@ export function VersionActs({
 		Object.values(s.sessions).some((e) => e.path === path && !e.discarded && (e.dirty || e.stash))
 	);
 	const v = versionOf(row, file);
-	const copy = useCopyPaths(path, v && may.write ? v.tag : null, `${tries} ${print}`);
+	const copy = useCopyPaths(path, v && canPut ? v.tag : null, `${tries} ${print}`);
 
 	const run = async (what: string, act: () => Promise<Told>) => {
 		if (busy) return;
@@ -141,7 +142,7 @@ export function VersionActs({
 		<div className="shrink-0 border-t border-border bg-[var(--bg-surface)] px-3 py-2">
 			{v && copy && <ExposedWarning path={path} copies={[copy]} />}
 			<div className="flex flex-wrap items-center gap-1">
-				{v && may.write && (
+				{v && canPut && (
 					<>
 						<SmallButton
 							{...personOnly}

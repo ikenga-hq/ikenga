@@ -13,6 +13,7 @@ import type { SessionView, Turn } from './contract';
 import { failureOf } from './items';
 import { turnsFromEvents } from './model';
 import { blocksOf } from './reply';
+import { ShowSpending } from './spending';
 import { Timeline } from './timeline';
 
 const turnsOf = (events: SessionEvent[]) =>
@@ -222,6 +223,23 @@ describe('words', () => {
 		expect(spoken('Do `x`:\n```ts\nlet a;\n```\n[here](http://y)')).toBe('Do x: Code block. here');
 	});
 
+	it('says that a spending limit stopped it, with the way to Spending', () => {
+		const seeSpending = vi.fn();
+		const stopped = turnsOf([
+			started,
+			{ type: 'turn_ended', turn_id: 't', reason: 'end_turn', duration_ms: 1 },
+			{ type: 'notice', code: 'spending_limit', message: 'This agent reached its limit.' },
+		]);
+		render(
+			<ShowSpending value={seeSpending}>
+				<Timeline view={view(stopped)} touch={false} onOpenFiles={() => {}} />
+			</ShowSpending>
+		);
+		expect(screen.getByText('This agent reached its limit.')).toBeTruthy();
+		fireEvent.click(screen.getByRole('button', { name: 'See spending' }));
+		expect(seeSpending).toHaveBeenCalledTimes(1);
+	});
+
 	it('names what went wrong', () => {
 		const why = (reason: string, error: string | null) =>
 			failureOf({ reason, error, durationMs: null } as NonNullable<Turn['end']>, 'codex')?.title;
@@ -230,5 +248,43 @@ describe('words', () => {
 		expect(why('error', 'x')).toBe('Codex stopped with an error');
 		expect(why('interrupted', null)).toBe('Codex stopped unexpectedly');
 		expect(why('end_turn', null)).toBeUndefined();
+	});
+
+	it('says of the shared key what its owner has to do, not to sign in', () => {
+		const why = (error: string, shared: boolean) =>
+			failureOf({ reason: 'error', error, durationMs: null }, 'claude-code', shared);
+		const reached =
+			'API Error: 402 @nightly has reached its spending limit for this month ($25.00).';
+		const limit = why(`${reached} The owner has been asked for more.`, true);
+		expect(limit?.title).toBe('A spending limit stopped this');
+		expect(limit?.code).toBe('spending_limit');
+		expect(limit?.body).toMatch(/^The owner was asked/);
+		expect(why(`${reached} The owner is keeping the limit until next month.`, true)?.body).toMatch(
+			/^The owner is keeping the limit/
+		);
+		expect(why('What is left of the spending limit is set aside for answers.', true)?.title).toBe(
+			'The rest of a spending limit is in use'
+		);
+		// Not being able to check a limit isn't a limit that was reached.
+		expect(why("Ikenga couldn't check the spending limit.", true)?.title).toBe(
+			'Claude stopped with an error'
+		);
+		expect(why("This can't use the shared Claude key any more.", true)?.title).toBe(
+			'The shared key can’t be used here now'
+		);
+		expect(why('API Error: 401 authentication_error', true)?.title).toBe(
+			'The shared key can’t be used here now'
+		);
+		expect(why('API Error: 401 authentication_error', false)?.title).toBe('Claude isn’t signed in');
+		const codex = failureOf(
+			{
+				reason: 'error',
+				error: "This can't use the shared OpenAI key any more.",
+				durationMs: null,
+			},
+			'codex',
+			true
+		);
+		expect(codex?.body).toMatch(/OpenAI turned it down.* your own Codex sign-in/);
 	});
 });

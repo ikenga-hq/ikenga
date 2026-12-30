@@ -9,8 +9,10 @@
  * mode, /claude route, and New Tab / Dock terminal affordances.
  */
 
-import { resolveClaudeModel, type ModelRole } from '@/lib/model-catalog';
+import { type ModelRole, resolveClaudeModel } from '@/lib/model-catalog';
 import { isWindows } from '@/lib/platform';
+import type { AiAccount } from '@/lib/tauri-cmd';
+import { isRemoteWebSession } from '@/lib/transport';
 import { getClaudeSettingsPathSync } from './claude-settings';
 
 export type AgentEngineKind = 'claude' | 'antigravity' | 'codex' | 'gemini';
@@ -25,9 +27,12 @@ export interface AgentWrapOpts {
 	/** Initial prompt — passed as a positional arg so the agent starts an
 	 *  interactive session seeded with it. */
 	prompt?: string | null;
-	/** Permission mode (e.g. `default` | `acceptEdits` | `plan` for Claude). */
+	/** Permission mode (e.g. `default` | `acceptEdits` | `plan` for Claude). A Claude
+	 *  terminal's is set at each start, from the settings (`claude-asks.ts`). */
 	permissionMode?: string | null;
 	model?: string | null;
+	/** Claude only: `--effort`. Set at each start, from the settings. */
+	effort?: string | null;
 	/** Target execution environment. 'native' | 'wsl' | 'bash' | 'posix' | 'powershell' | 'pwsh'. */
 	shellTarget?: 'native' | 'wsl' | 'bash' | 'posix' | 'powershell' | 'pwsh';
 	/** Target WSL distribution name (e.g. 'Ubuntu', 'Debian') when shellTarget === 'wsl'. */
@@ -45,6 +50,13 @@ export interface AgentWrapOpts {
 	/** Claude only (WP-11): launch role. With no `model`, the catalog default
 	 *  for the role becomes `--model` (Sonnet for chi/pane, Opus for plan). */
 	role?: ModelRole | null;
+	/** Claude only: it was started so that it asks first (`claude-asks.ts`). Set at each
+	 *  start, and so says how the one that runs was started, whatever the setting says
+	 *  now. Missing: by a version that knew no other way. */
+	asks?: boolean;
+	/** Claude only: chosen for this terminal, and kept when it is started again.
+	 *  Missing: the person's default. */
+	account?: AiAccount | null;
 }
 
 export type ClaudeWrapOpts = AgentWrapOpts;
@@ -81,6 +93,17 @@ export function toWslPath(p: string): string {
 	return `/mnt/${m[1].toLowerCase()}/${m[2].replace(/\\/g, '/')}`;
 }
 
+const ASKS_NOTHING = '--dangerously-skip-permissions';
+
+/** Whether the agent this starts runs everything without asking. The command is
+ *  built from it, and what the app says about such a terminal. */
+export function asksNothing({
+	engine = 'claude',
+	asks,
+}: Pick<AgentWrapOpts, 'engine' | 'asks'>): boolean {
+	return engine === 'claude' && !asks;
+}
+
 /**
  * `pathStyle: 'wsl'` rewrites host paths the shell itself generated (today just
  * `--settings`) so a Linux `claude` inside WSL can open them. User-supplied
@@ -114,7 +137,8 @@ export function buildAgentArgs(
 		}
 		case 'claude':
 		default: {
-			const args = ['claude', '--dangerously-skip-permissions'];
+			const args = ['claude'];
+			if (asksNothing(opts)) args.push(ASKS_NOTHING);
 			// Hand claude the settings document that points its hooks and
 			// statusline at THIS app's iyke bridge, so the cost HUD, tool-call
 			// feed, permission inbox and git ledger receive events.
@@ -135,12 +159,13 @@ export function buildAgentArgs(
 			// view than one wired to a port that isn't listening.
 			const settingsPath = getClaudeSettingsPathSync(opts.terminalId ?? undefined);
 			if (settingsPath) {
-				args.push('--settings', pathStyle === 'wsl' ? toWslPath(settingsPath) : settingsPath);
+				args.push('--settings', pathStyle === 'wsl' ? wslSettings(settingsPath) : settingsPath);
 			}
 			if (opts.resumeSessionId) args.push('--resume', opts.resumeSessionId);
 			if (opts.permissionMode) args.push('--permission-mode', opts.permissionMode);
 			const model = resolveClaudeModel(opts.model, opts.role);
 			if (model) args.push('--model', model);
+			if (opts.effort) args.push('--effort', opts.effort);
 			if (opts.teammateMode) args.push('--teammate-mode', opts.teammateMode);
 			if (opts.appendSystemPrompt) args.push('--append-system-prompt', opts.appendSystemPrompt);
 			// Positional, last — seeds an interactive session. `-p` would force
@@ -149,6 +174,13 @@ export function buildAgentArgs(
 			return args;
 		}
 	}
+}
+
+/** The settings for a claude in WSL, as it is called there: on Windows Ikenga writes a file of its
+ *  own for that beside the other (`wsl_file_name`, `iyke/hook_settings.rs`). */
+function wslSettings(path: string): string {
+	const own = isWindows && /[\\/]claude-hooks-[^\\/]+\.json$/.test(path) && !isRemoteWebSession();
+	return toWslPath(own ? path.replace(/\.json$/, '.wsl.json') : path);
 }
 
 /** Env var Claude Code reads plugin folders from when no `--plugin-dir` flag
@@ -225,9 +257,13 @@ export function buildEngineCmd(
 	return [executablePath, ...args];
 }
 
-/** `<cli> login`. */
-export function buildLoginCmd(executablePath: string, wslDistro?: string | null): string[] {
-	return buildEngineCmd(executablePath, ['login'], { wslDistro });
+/** `<cli> login`, or what else it is called there. */
+export function buildLoginCmd(
+	executablePath: string,
+	wslDistro?: string | null,
+	args: readonly string[] = ['login']
+): string[] {
+	return buildEngineCmd(executablePath, args, { wslDistro });
 }
 
 export function buildAgentWrappedCmd(opts: AgentWrapOpts = {}): string[] {

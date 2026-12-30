@@ -160,6 +160,8 @@ async fn real_agents() {
                         .into(),
                         rows: 45,
                         cols,
+                        gateway: None,
+                        github: None,
                     })
                     .await
                     .unwrap();

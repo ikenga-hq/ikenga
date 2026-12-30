@@ -3,7 +3,7 @@
 
 import { copyText } from '@/lib/clipboard';
 import { toast } from '@/lib/toast';
-import { writeClipboardText } from '@/lib/transport/shims';
+import { openExternalUrl, writeClipboardText } from '@/lib/transport/shims';
 
 /**
  * The terminal's copy key (`terminal.copy`). Returns what the xterm custom key
@@ -65,5 +65,8 @@ export function handleOsc52(
 
 /** Open a link the terminal detected, without handing the page to it. */
 export function openTerminalUrl(url: string): void {
-	window.open(url, '_blank', 'noopener,noreferrer');
+	openExternalUrl(url).catch((e) => {
+		console.warn('[terminal] link not opened', e);
+		toast({ label: 'Only web and mail addresses can be opened from here.', variant: 'notice' });
+	});
 }

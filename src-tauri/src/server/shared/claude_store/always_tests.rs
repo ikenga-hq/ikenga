@@ -60,25 +60,44 @@ fn a_command_a_rule_would_widen_or_miss_gets_none() {
 #[test]
 fn a_file_gets_a_rule_for_its_whole_path() {
     let dir = tempfile::tempdir().unwrap();
-    let dir = dir.path().canonicalize().unwrap();
+    let dir = crate::test_paths::real(dir.path());
     let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
     fs::write(at("a (1).ts"), "").unwrap();
     let path = at("a (1).ts");
-    assert_eq!(rule("Read", json!({ "file_path": path })), Ok(format!("Read(/{path})")));
+    // `//tmp/x`, and `//c/x` for `C:\x`.
+    let in_rule = |p: &str| match p.split_once(':') {
+        Some((drive, rest)) => format!("//{}{}", drive.to_lowercase(), rest.replace('\\', "/")),
+        None => format!("/{p}"),
+    };
+    assert_eq!(
+        rule("Read", json!({ "file_path": path })),
+        Ok(format!("Read({})", in_rule(&path)))
+    );
     // Every tool that changes a file answers to `Edit`; `Write(path)` matches nothing.
     let new = at("new/b.ts");
     for tool in ["Edit", "Write", "MultiEdit"] {
-        assert_eq!(rule(tool, json!({ "file_path": new })), Ok(format!("Edit(/{new})")));
+        assert_eq!(
+            rule(tool, json!({ "file_path": new })),
+            Ok(format!("Edit({})", in_rule(&new)))
+        );
     }
     let nb = at("n.ipynb");
     assert_eq!(
         rule("NotebookEdit", json!({ "notebook_path": nb })),
-        Ok(format!("Edit(/{nb})"))
+        Ok(format!("Edit({})", in_rule(&nb)))
     );
 
-    for bad in ["a*.ts", "a?.ts", "[id].tsx", "!x", "#x", "a\\b", "x ", "a/../b", "sub/"] {
-        assert!(rule("Read", json!({ "file_path": at(bad) })).is_err(), "{bad}");
+    for bad in [
+        "a*.ts", "a?.ts", "[id].tsx", "!x", "#x", "x ", "a/../b", "sub/",
+    ] {
+        assert!(
+            rule("Read", json!({ "file_path": at(bad) })).is_err(),
+            "{bad}"
+        );
     }
+    // A sign like any other in a name here, and what parts two folders on Windows.
+    let sign = rule("Read", json!({ "file_path": at("a\\b") }));
+    assert_eq!(sign.is_ok(), cfg!(windows), "{sign:?}");
     assert!(rule("Read", json!({ "file_path": "src/a.ts" })).is_err());
     assert!(rule("Read", json!({ "file_path": dir })).is_err(), "a folder");
     // Asked about whatever the rules say, so a rule would be a promise broken.

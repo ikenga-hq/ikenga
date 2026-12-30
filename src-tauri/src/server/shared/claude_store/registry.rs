@@ -60,10 +60,7 @@ pub fn save(store: &Path, rf: &RegistryFile) -> Result<(), String> {
     std::fs::create_dir_all(store).map_err(|e| format!("create store dir: {e}"))?;
     let path = registry_path(store);
     let json = serde_json::to_string_pretty(rf).map_err(|e| format!("serialize registry: {e}"))?;
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let nonce = uuid::Uuid::new_v4().simple();
     let tmp = store.join(format!(".registry.json.tmp.{nonce}"));
     std::fs::write(&tmp, json.as_bytes()).map_err(|e| format!("write temp registry: {e}"))?;
     std::fs::rename(&tmp, &path).map_err(|e| {
@@ -287,7 +284,10 @@ mod tests {
         // hand-write an entry whose provenance omits canonicalPath (legacy shape)
         let raw = format!(
             r#"{{"schemaVersion":1,"entries":[{{"kind":"skill","name":"x","storePath":"{}","description":null,"modifiedMs":0,"enabledIn":[]}}]}}"#,
-            store.join("skills/x").to_string_lossy()
+            store
+                .join("skills/x")
+                .to_string_lossy()
+                .replace('\\', "\\\\")
         );
         std::fs::write(registry_path(&store), raw).unwrap();
         let rf = load(&store);

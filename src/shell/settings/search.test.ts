@@ -21,8 +21,8 @@ afterEach(() => {
 });
 
 describe('the settings pages', () => {
-	it('are sixteen, each in exactly one of four groups', () => {
-		expect(SETTINGS_SECTIONS).toHaveLength(16);
+	it('are nineteen, each in exactly one of four groups', () => {
+		expect(SETTINGS_SECTIONS).toHaveLength(19);
 		expect(SETTINGS_NAV_GROUPS.map((g) => g.label)).toEqual([
 			'You',
 			'Agents',
@@ -31,7 +31,7 @@ describe('the settings pages', () => {
 		]);
 		const listed = SETTINGS_NAV_GROUPS.flatMap((g) => g.ids);
 		expect([...listed].sort()).toEqual(SETTINGS_SECTIONS.map((s) => s.id).sort());
-		expect(new Set(listed).size).toBe(16);
+		expect(new Set(listed).size).toBe(19);
 	});
 
 	it('each have a setting to find, and every setting names its control', () => {
@@ -57,6 +57,10 @@ describe('settings search', () => {
 		expect(ids('pending invites')).toContain('people');
 		expect(ids('push')).toContain('notifications');
 		expect(ids('shortcuts')).toContain('actions');
+		expect(ids('budget')).toContain('spending');
+		expect(ids('api key')).toContain('ai-accounts');
+		expect(ids('openrouter')).toContain('ai-accounts');
+		expect(ids('codex login')).toContain('ai-accounts');
 	});
 
 	it('matches every word, in any order', () => {

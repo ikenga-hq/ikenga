@@ -73,11 +73,13 @@ const MOVED: Array<[from: string, to: string, show?: string]> = [
 /** Addresses that still are what they were. */
 const KEPT = [
 	'/settings/about',
+	'/settings/access',
 	'/settings/actions/actions',
 	'/settings/actions/editor',
 	'/settings/actions/import',
 	'/settings/actions/keys',
 	'/settings/actions/menus',
+	'/settings/ai-accounts',
 	'/settings/appearance',
 	'/settings/audit',
 	'/settings/devices',
@@ -89,6 +91,7 @@ const KEPT = [
 	'/settings/profile',
 	'/settings/projects',
 	'/settings/secrets',
+	'/settings/spending',
 	'/settings/storage',
 	'/settings/terminal',
 ];

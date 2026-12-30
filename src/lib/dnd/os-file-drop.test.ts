@@ -9,10 +9,10 @@ vi.mock('@/lib/transport', async (orig) => ({
 	getCurrentWebview: () => ({ onDragDropEvent: vi.fn(async () => () => {}) }),
 }));
 
-function drag(type: 'dragover' | 'drop', types: string[]) {
+function drag(type: 'dragover' | 'drop', types: string[], on: Element = document.body) {
 	const e = new Event(type, { cancelable: true, bubbles: true }) as DragEvent;
 	Object.defineProperty(e, 'dataTransfer', { value: { types, dropEffect: 'copy' } });
-	document.body.dispatchEvent(e);
+	on.dispatchEvent(e);
 	return e;
 }
 
@@ -52,6 +52,19 @@ describe('OS file drop in a browser', () => {
 		expect(drag('dragover', ['application/x-ikenga-file']).defaultPrevented).toBe(false);
 		expect(drag('drop', ['text/plain']).defaultPrevented).toBe(false);
 		expect(document.getElementById(BROWSER_DROP_NOTICE_ID)).toBeNull();
+		off();
+	});
+
+	it('a link from elsewhere is not gone to, and can still be dropped where text goes', async () => {
+		session.browser = true;
+		const off = await initOsFileDrop();
+		const link = ['text/uri-list', 'text/plain'];
+		expect(drag('dragover', link).defaultPrevented).toBe(true);
+		expect(drag('drop', link).defaultPrevented).toBe(true);
+		expect(document.getElementById(BROWSER_DROP_NOTICE_ID)).toBeNull();
+		const input = document.body.appendChild(document.createElement('input'));
+		expect(drag('drop', link, input).defaultPrevented).toBe(false);
+		input.remove();
 		off();
 	});
 

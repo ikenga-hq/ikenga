@@ -161,14 +161,35 @@ pub async fn dispatch(
         | "access_file_link_revoke"
         | "access_file_links_admin_list"
         | "access_file_link_admin_revoke" => super::file_links::dispatch(env, ctx, cmd, args).await,
+        // Ending somebody's access: a server with accounts answers these before
+        // it gets here (`access::people`).
+        "access_people_list"
+        | "access_people_end"
+        | "access_people_leaving"
+        | "access_people_leaving_add"
+        | "access_people_leaving_answer"
+        | "access_people_leaving_remove"
+        | "access_people_files"
+        | "access_people_files_delete"
+        | "access_people_files_keep"
+        | "access_people_handover"
+        | "access_people_handover_cancel"
+        | "access_people_handover_keep"
+        | "access_people_handover_look"
+        | "access_people_handover_start"
+        | "access_people_offer_answer"
+        | "access_people_offers"
+        | "access_people_restore" => Err(super::policy::requires_t1()),
         "notifications_record_access" => super::share::record_access(ctx, args),
-        "share_project_info" => super::share::project_info(ctx, args),
+        "handover_projects" | "handover_export" | "handover_import" | "handover_forget"
+        | "share_project_info" => super::share::project_info(ctx, args),
         // Audit — WP-77.
         "access_audit_list" => super::audit::list::dispatch(env, ctx, args).await,
         "access_audit_verify" => super::audit::list::verify(env, ctx).await,
         "access_audit_export" => super::audit::export::dispatch(env, ctx, args).await,
         "access_audit_record_local" => super::audit::list::record_local(env, ctx, args).await,
         "access_audit_reseal" => super::audit::reseal::dispatch(env, ctx, args).await,
+        "access_key_log" => super::audit::list::key_log(env, ctx, args).await,
         // Web Push (plans/pwa S2 §7).
         "access_push_config"
         | "access_push_subscribe"
@@ -176,6 +197,22 @@ pub async fn dispatch(
         | "access_push_unsubscribe"
         | "access_push_list"
         | "access_push_test" => crate::server::push::rpc::dispatch(env, ctx, cmd, args).await,
+        // What AI costs, and its limits.
+        "spending_overview" | "spending_set_limit" | "spending_answer" | "spending_sync" => {
+            super::spending::dispatch(env, ctx, cmd, args).await
+        }
+        "access_overview" => super::org::overview(env, ctx).await,
+        // The agents a server with accounts knows of, and stopping one.
+        "access_agents" | "access_agent_stop" | "access_agent_allow" => {
+            super::agents::dispatch(env, ctx, cmd, args).await
+        }
+        // AI keys for everybody on a server with accounts.
+        "ai_accounts" | "ai_key_test" | "ai_key_share" | "ai_key_change" | "ai_key_stop"
+        | "ai_account_default" => super::ai_key::dispatch(env, ctx, cmd, args).await,
+        // Who may use GitHub with the organization's key, and what waits.
+        "services" | "service_key_test" | "service_connect" | "service_disconnect"
+        | "service_repos" | "service_give" | "service_end" | "service_ask" | "service_request"
+        | "service_answer" => super::services::dispatch(env, ctx, cmd, args).await,
         // Host health for the admin Server card (admin only).
         "server_health" => crate::server::host_health::dispatch(env, ctx).await,
         // Is the sender approvals socket live? Any authenticated caller; a bool.
