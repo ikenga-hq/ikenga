@@ -54,8 +54,8 @@ vi.mock('@/lib/transport/chat-client', () => ({
 	},
 }));
 
+import { findModel } from '@/lib/model-catalog';
 import { queryClient } from '@/lib/query-client';
-
 import { clearDraft, getDraft, NEW } from './drafts';
 import { NewConversation } from './new-conversation';
 
@@ -238,6 +238,66 @@ describe('NewConversation', () => {
 			async () => void fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
 		);
 		expect(select('Engine').value).toBe('claude-code');
+	});
+
+	describe('starts as the settings say', () => {
+		const usual = (engines: object) =>
+			outside.settings.mockResolvedValue({
+				personal: { workspace: { conversations: true }, engines },
+			});
+		const signedIn = { ...access(['dispatch', 'approve']), credential: { via: 'session' } };
+		const skips = { claudeConversationMode: 'bypassPermissions' };
+		const sent = () => cmd.sessionCreate.mock.calls[0]?.[0];
+
+		it('with that model and mode, for Claude only', async () => {
+			cmd.detectAgents.mockResolvedValue([claude, { ...claude, id: 'codex' }]);
+			usual({ claudeModel: 'opus', claudeConversationMode: 'acceptEdits' });
+			await open();
+			expect(screen.getByRole('button', { name: /Opus.*mode Accept edits/ })).toBeTruthy();
+			fireEvent.change(select('Engine'), { target: { value: 'codex' } });
+			expect(screen.getByRole('button', { name: /mode Ask first/ })).toBeTruthy();
+			fireEvent.change(select('Engine'), { target: { value: 'claude-code' } });
+			write('Fix it');
+			await start();
+			expect(sent()).toMatchObject({ mode: 'auto', model: findModel('opus')?.id });
+		});
+
+		it('says that it skips everything, has the way back, and only a person starts it', async () => {
+			usual(skips);
+			outside.access.mockResolvedValue(signedIn);
+			await open();
+			expect(screen.getByRole('note').textContent).toContain('without asking, as you set');
+			const button = screen.getByRole('button', { name: 'Start' });
+			expect(button.closest('[data-person-only]')).not.toBeNull();
+			write('Fix it');
+			// A script's key press.
+			await act(
+				async () => void fireEvent.keyDown(screen.getByLabelText(/First message/), { key: 'Enter' })
+			);
+			expect(sent()).toBeUndefined();
+			fireEvent.click(screen.getByRole('button', { name: 'Ask first' }));
+			expect(screen.queryByRole('note')).toBeNull();
+			await start();
+			expect(sent().mode).toBe('default');
+		});
+
+		it('but asks first on a linked phone, and says why', async () => {
+			usual(skips);
+			await open();
+			expect(screen.getByRole('note').textContent).toContain('Asks first here');
+			write('Fix it');
+			await start();
+			expect(sent().mode).toBe('default');
+		});
+
+		it('and waits until it is known who asks', async () => {
+			usual(skips);
+			outside.access.mockReturnValue(new Promise(() => {}));
+			await open();
+			write('Fix it');
+			await start();
+			expect(sent()).toBeUndefined();
+		});
 	});
 
 	it('a looser mode needs permission to approve', async () => {

@@ -752,13 +752,16 @@ async fn meter_moved(
         (None, None) => Moved::Unknown,
         (None, Some(0)) => {
             // A new session in the same place can go on counting from the old
-            // one's total ("/clear" in a terminal does).
+            // one's total ("/clear" in a terminal does). Another engine never
+            // does.
             let old: Option<i64> = sqlx::query_scalar(
-                "SELECT total FROM spending_meters WHERE principal_id = ? AND session_id = ? \
+                "SELECT total FROM spending_meters WHERE principal_id = ?1 AND session_id = ?2 \
+                   AND substr(meter, 1, length(?3) + 1) = ?3 || ':' \
                  ORDER BY seq DESC LIMIT 1",
             )
             .bind(who)
             .bind(&c.session)
+            .bind(&c.engine)
             .fetch_optional(&mut *conn)
             .await?;
             Moved::By(total - old.filter(|o| *o <= total).unwrap_or(0))
@@ -935,8 +938,10 @@ async fn stopped(store: &AccessStore, who: &str, agent: &shared::Agent) -> Sql<A
     })
 }
 
-/// Whether a run may start, and with how much. `look_only`: what it costs is
-/// counted elsewhere, request by request, so nothing is set aside for it.
+/// Whether a run may start, and with how much. `look_only`: nothing is set
+/// aside for it, as its engine can't be told how much, or each of its requests
+/// is counted by itself.
+#[allow(clippy::too_many_arguments)]
 async fn reserve(
     store: &AccessStore,
     who: &str,

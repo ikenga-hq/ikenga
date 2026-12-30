@@ -152,8 +152,8 @@ pub(crate) trait Driver: Send + Sync {
     ) -> BoxFuture<'a, Result<Vec<String>, String>> {
         Box::pin(async { Ok(Vec::new()) })
     }
-    /// Whether it can be told what it may spend. Only such an engine is held
-    /// at a spending limit; the others are only warned about.
+    /// Whether it can be told what it may spend. Any other engine is only
+    /// held between turns: a turn of its can end past the limit.
     fn has_budget(&self) -> bool {
         false
     }
@@ -212,6 +212,10 @@ pub trait LiveEngine: Send + Sync {
         text: &'a str,
         attachments: &'a [Attachment],
     ) -> BoxFuture<'a, Result<(), String>>;
+    /// `path` as this engine finds it.
+    fn path(&self, path: &Path) -> String {
+        path.display().to_string()
+    }
     fn interrupt(&self) -> Result<(), String>;
     fn answer_ask(&self, request_id: &str, allow: bool, reason: &str) -> Result<(), String>;
     fn answer_question(&self, request_id: &str, answers: &Map<String, Value>)

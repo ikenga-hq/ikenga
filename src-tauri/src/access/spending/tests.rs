@@ -64,6 +64,10 @@ impl Bench {
     }
 
     async fn reserve(&self, run: &str, agent: Option<Agent>) -> Answer {
+        self.reserve_as(run, agent, false).await
+    }
+
+    async fn reserve_as(&self, run: &str, agent: Option<Agent>, look_only: bool) -> Answer {
         let out = self
             .say(
                 "p",
@@ -71,7 +75,7 @@ impl Bench {
                     run: run.into(),
                     session: format!("s-{run}"),
                     agent,
-                    look_only: false,
+                    look_only,
                 },
             )
             .await;
@@ -326,6 +330,21 @@ async fn shares_end_with_the_process_that_had_them() {
     wait(&b.reserve("b", None).await);
     b.store.spending().gone(&b.who, "p");
     assert_eq!(budget(&b.reserve("b", None).await), Some(0.9));
+}
+
+/// An engine that can't be told how much only hears whether the limit is
+/// reached, and takes nothing from the others.
+#[tokio::test]
+async fn a_look_sets_nothing_aside() {
+    let b = Bench::new().await;
+    b.limit("person", None, json!({ "kind": "amount", "usd": 1.0 }))
+        .await;
+    assert_eq!(budget(&b.reserve_as("look", None, true).await), None);
+    assert_eq!(budget(&b.reserve("a", None).await), Some(0.9));
+    b.release("a").await;
+    b.cost(at("c", "t1", 1.0)).await;
+    let held = b.reserve_as("look", None, true).await;
+    assert!(wait(&held).contains("The owner has been asked"));
 }
 
 #[tokio::test]

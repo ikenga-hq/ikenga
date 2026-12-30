@@ -544,6 +544,7 @@ mod tests {
             .unwrap();
     }
 
+    /// `0007_shared_ai_key`, as a store from before it was.
     const UNDO_SHARED_KEY: &str = "DROP TABLE ai_key; DROP TABLE ai_key_users; \
          DROP TABLE ai_account_defaults; DROP TABLE ai_key_open; \
          DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version IN (7, 12)";

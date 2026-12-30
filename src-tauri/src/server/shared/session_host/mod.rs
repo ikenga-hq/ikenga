@@ -20,10 +20,12 @@
 
 pub mod asks;
 pub mod claude;
+mod claude_start;
 pub mod codex;
 pub mod driver;
 pub mod files;
 pub mod find;
+mod handover;
 pub mod log;
 pub mod opencode;
 pub mod search;
@@ -53,7 +55,7 @@ use self::terminal::{TerminalInfo, Terminals};
 use super::acp_mode::{AcpSessionMode, MODE_BYPASS};
 use super::ai_account::{self, Account};
 use super::chi_exec::ChiEnv;
-use super::settings::SettingsManager;
+use super::settings::{schema, SettingsManager};
 use super::spending::{self, Spending};
 use crate::access::AccessCtx;
 
@@ -230,6 +232,9 @@ pub struct Status {
     /// share may not see it: [`socket`] says it to those who may.
     #[serde(skip)]
     pub terminal: Option<TerminalInfo>,
+    /// What the engine that has the conversation now can do.
+    #[serde(skip)]
+    pub capabilities: DriverCaps,
 }
 
 impl Status {
@@ -501,7 +506,11 @@ impl SessionHost {
     }
 
     /// Create a session. No engine is started until the first prompt.
-    pub async fn create(&self, new: NewSession) -> Result<Arc<SessionHandle>, HostError> {
+    /// One of Claude's that names no model gets the one the person set for it.
+    pub async fn create(&self, mut new: NewSession) -> Result<Arc<SessionHandle>, HostError> {
+        if new.engine_id == "claude-code" && new.model.is_none() {
+            new.model = claude_start::model(&self.shared.env);
+        }
         self.create_with(new, None).await
     }
 
@@ -565,6 +574,7 @@ impl SessionHost {
             last_seen_at: Some(now),
             archived_at: None,
             account,
+            shares: Vec::new(),
             external_id,
             log_epoch: Some(log.epoch().to_string()),
         };
@@ -801,7 +811,6 @@ pub struct SessionHandle {
     pub id: String,
     /// Fixed for the life of the session: what a share is checked against.
     pub cwd: String,
-    pub capabilities: DriverCaps,
     pub log: Arc<EventLog>,
     /// Changes after each append; the value is the last sequence number.
     pub head: watch::Receiver<u64>,
@@ -838,7 +847,7 @@ impl SessionHandle {
         out["controller"] = json!(status.controller());
         out["epoch"] = json!(self.log.epoch());
         out["lastSeq"] = json!(self.log.last_seq());
-        out["capabilities"] = json!(self.capabilities);
+        out["capabilities"] = json!(status.capabilities);
         out
     }
 
@@ -951,8 +960,28 @@ impl SessionHandle {
         self.call(|reply| Command::SetModel { model, reply }).await
     }
 
+    /// Go on with another engine (docs/chat/spec.md §5.6). Between turns
+    /// only. `model`: `None` for the one it starts with by itself.
+    pub async fn switch_engine(
+        &self,
+        engine: &str,
+        model: Option<&str>,
+        by: Actor,
+    ) -> Result<(), HostError> {
+        let engine = engine.to_string();
+        let model = model.map(check_model).transpose()?;
+        self.call(|reply| Command::SwitchEngine {
+            engine,
+            model,
+            by,
+            reply,
+        })
+        .await
+    }
+
     pub async fn set_mode(&self, mode: &str) -> Result<(), HostError> {
-        let mode = parse_mode(mode, self.capabilities.modes)?;
+        let offered = self.status.borrow().capabilities.modes;
+        let mode = parse_mode(mode, offered)?;
         self.call(|reply| Command::SetMode { mode, reply }).await
     }
 
@@ -1035,13 +1064,7 @@ pub fn not_from_here() -> HostError {
 
 /// A model name, never something the engine could read as a flag.
 fn check_model(model: &str) -> Result<String, HostError> {
-    let ok = !model.is_empty()
-        && model.len() <= 128
-        && !model.starts_with('-')
-        && model
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._:/@[]-".contains(&b));
-    if ok {
+    if schema::is_model_name(model) {
         Ok(model.to_string())
     } else {
         Err(HostError::new("invalid_model", "That isn't a model name."))
