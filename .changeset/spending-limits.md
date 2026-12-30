@@ -10,3 +10,4 @@ See what AI use costs, and set monthly limits so a bill can't surprise you. Sett
 - At the limit, a Claude conversation starts nothing new. Its waiting messages stay where they are, and it says why. The owner gets a request under Needs you, on Home, on the phone and on the Spending page: allow more this month, or keep it stopped.
 - What you spend with your own Claude sign-in is shown only to you and counts towards no limit.
 - Terminals and other tools, such as Codex and OpenCode, only get the warning for now.
+- Going on with another tool in the same conversation keeps what was spent before, under the same person and agent. A message that waits at Claude's limit then goes to the other tool.

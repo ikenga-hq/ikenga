@@ -81,8 +81,8 @@ with git and a few folders.
     it: "Runs everything without asking". Type `claude` in a plain shell: that one has
     none.
 
-21. **Asks first.** In Settings, Terminal, set "Claude terminals" to "Asks first". Start a
-    Claude terminal: it has no shield. Say "make a file called try.txt": Claude asks in the
+21. **Asks first.** In Settings, Engines, under "How Claude Code starts", set "Claude
+    terminals" to "As Claude is set up". Start a Claude terminal: it has no shield. Say "make a file called try.txt": Claude asks in the
     terminal, and Ikenga says "needs you" in the sessions list and in the title row. Answer
     in the terminal: both are gone. A Claude terminal that ran before still has its shield.
 22. **A question for us: WSL.** Only if your agents run in WSL. Do the same as in 21 there.
