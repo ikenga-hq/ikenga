@@ -125,6 +125,12 @@ pub const STEPS: &[Step] = &[
         name: "0013_stopped_agents",
         body: Body::Sql(include_str!("0013_stopped_agents.sql")),
     },
+    // The files of somebody whose access ended (`access::kept_files`).
+    Step {
+        version: 14,
+        name: "0014_kept_files",
+        body: Body::Sql(include_str!("0014_kept_files.sql")),
+    },
 ];
 
 /// Every store has these in order. The ones after may arrive in any order:
@@ -549,8 +555,8 @@ mod tests {
          DROP TABLE ai_account_defaults; DROP TABLE ai_key_open; \
          DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version IN (7, 12)";
 
-    const UNDO_STOPPED: &str = "DROP TABLE stopped_agents; \
-         DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version = 13";
+    const UNDO_STOPPED: &str = "DROP TABLE stopped_agents; DROP TABLE kept_files; \
+         DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version IN (13, 14)";
 
     /// Everything `0005_spending` creates, as a store from before it was.
     const UNDO_SPENDING: &str = "DROP TABLE spending_runs; DROP TABLE spending_meters; \

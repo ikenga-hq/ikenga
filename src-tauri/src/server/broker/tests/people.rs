@@ -20,8 +20,8 @@ const NEW_PASSWORD: &str = "a made-up new one";
 const RANGE: (u32, u32) = (3_900_000_000, 3_900_000_050);
 
 #[derive(Default)]
-struct FakeReaper {
-    fails: AtomicBool,
+pub(super) struct FakeReaper {
+    pub(super) fails: AtomicBool,
     killed: Mutex<Vec<PrincipalId>>,
 }
 
@@ -424,6 +424,9 @@ async fn only_the_owner_and_never_for_themselves() {
         "access_people_list",
         "access_people_end",
         "access_people_leaving",
+        "access_people_files",
+        "access_people_files_delete",
+        "access_people_files_keep",
         "access_people_handover",
         "access_people_handover_cancel",
         "access_people_handover_keep",

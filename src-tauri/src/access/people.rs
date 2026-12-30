@@ -40,8 +40,8 @@ use super::policy::audit_err;
 use super::share::{now_ms, OwnerCalls};
 use super::store::AccessStore;
 use super::{
-    ai_key, devices, handover, leaving, pairing, services, spending, AccessCtx, AccessError, Code,
-    Via,
+    ai_key, devices, handover, kept_files, leaving, pairing, services, spending, AccessCtx,
+    AccessError, Code, Via,
 };
 use crate::executor::PrincipalId;
 use crate::server::broker::children::Children;
@@ -116,6 +116,8 @@ pub struct Person {
     pub shared_projects: Vec<SharedProject>,
     /// With `ended`: what is left for the owner to do.
     pub leaving: Option<leaving::Count>,
+    /// With `ended`: the owner had their files deleted.
+    pub files_deleted: bool,
 }
 
 pub(super) fn not_found() -> AccessError {
@@ -235,6 +237,9 @@ pub async fn dispatch(
             people
                 .change_leaving(ctx, target()?, text(args, "name")?, Change::Remove)
                 .await
+        }
+        cmd if cmd.starts_with("access_people_files") => {
+            kept_files::dispatch(people, ctx, target()?, cmd, args).await
         }
         cmd if cmd.starts_with("access_people_handover") => {
             handover::dispatch(people, ctx, target()?, cmd, args).await
@@ -377,13 +382,17 @@ async fn person(
             let (total, left) = handover::count(conn, &id)
                 .await
                 .map_err(AccessError::internal)?;
+            let (asked, unanswered) = kept_files::count(conn, &id, now)
+                .await
+                .map_err(AccessError::internal)?;
             (list.map_err(AccessError::internal)?).map(|c| leaving::Count {
-                total: c.total + total,
-                left: c.left + left,
+                total: c.total + total + asked,
+                left: c.left + left + unanswered,
             })
         }
         None => None,
     };
+    let files_deleted = r.is_some() && kept_files::given_up(conn, account.principal_id).await?.0;
     Ok(Person {
         principal_id: id,
         username: account.username.clone(),
@@ -403,6 +412,7 @@ async fn person(
         paused_links,
         shared_projects,
         leaving,
+        files_deleted,
     })
 }
 
@@ -648,6 +658,9 @@ impl People {
         .execute(&mut **tx)
         .await
         .map_err(AccessError::internal)?;
+        kept_files::start(tx, &id, now)
+            .await
+            .map_err(AccessError::internal)?;
         let ev = Event::by("person.access_ended", ctx)
             .subject_principal(id)
             .target(account.username.clone())
@@ -942,9 +955,18 @@ impl People {
                 "one of their projects is being copied to its new owner. Wait for it, or stop it",
             ));
         }
-        handover::forget(&mut tx, id)
-            .await
-            .map_err(AccessError::internal)?;
+        if kept_files::given_up(&mut tx, id).await? == (true, false) {
+            return Err(AccessError::new(
+                Code::InvalidRequest,
+                "their files are still being deleted. Wait for it to finish",
+            ));
+        }
+        for res in [
+            kept_files::forget(&mut tx, id).await,
+            handover::forget(&mut tx, id).await,
+        ] {
+            res.map_err(AccessError::internal)?;
+        }
         self.close_grants(&mut tx, ctx, &account).await?;
         sqlx::query("DELETE FROM ended_access WHERE principal_id = ?")
             .bind(id.to_string())

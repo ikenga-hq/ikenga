@@ -36,7 +36,7 @@ pub const EVENTS: &str = "events";
 pub const ATTACHED: &str = "attached";
 
 /// A project's folders inside each other. Each level is an open folder.
-const DEPTH_MAX: usize = 200;
+pub(super) const DEPTH_MAX: usize = 200;
 /// What stays free on the disk.
 const SPARE: u64 = 512 * 1024 * 1024;
 const KEY_FILES_MAX: usize = 50;
@@ -137,7 +137,7 @@ pub fn claude_folder(root: &Path) -> String {
 }
 
 impl Places {
-    fn owned(&self, stat: &Stat, account: &Account) -> bool {
+    pub(super) fn owned(&self, stat: &Stat, account: &Account) -> bool {
         self.owners != Owners::Checked || stat.uid == account.unix_uid
     }
 
@@ -454,7 +454,8 @@ fn parcel_name(id: &str) -> io::Result<String> {
     Ok(format!("{PARCEL}{id}"))
 }
 
-fn empty(dir: &Dir, dev: u64, depth: usize) -> io::Result<()> {
+/// Delete everything in `dir`.
+pub(super) fn empty(dir: &Dir, dev: u64, depth: usize) -> io::Result<()> {
     if depth > DEPTH_MAX + 8 {
         return Err(refuse("its folders go too deep"));
     }

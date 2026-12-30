@@ -452,6 +452,7 @@ const NED = {
 	pendingInvites: 1,
 	outsideLinks: 0,
 	pausedLinks: 0,
+	filesDeleted: false,
 	sharedProjects: [],
 };
 const TOBI = {
@@ -482,6 +483,28 @@ const ENDED = {
 	pendingInvites: 0,
 	outsideLinks: 0,
 	pausedLinks: 3,
+	filesDeleted: false,
+};
+
+/** What somebody whose access ended still has on the server. */
+const KEPT = {
+	endedAt: NOW,
+	askAt: (NOW + 30 * 86_400_000) as number | null,
+	due: false,
+	deleteFrom: NOW + 30 * 86_400_000,
+	keptBy: null as string | null,
+	there: {
+		projects: { files: 3_120, bytes: 2_469_606_195 },
+		outside: { files: 412, bytes: 671_088_640 },
+		records: { files: 96, bytes: 18_874_368 },
+		elsewhere: 0,
+	},
+	trouble: null,
+	deletingAt: null,
+	deletedBy: null,
+	deletedAt: null,
+	gone: null,
+	problem: null,
 };
 
 async function bootT1(
@@ -501,6 +524,7 @@ async function bootT1(
 			access_policy_get: POLICY,
 			access_shares_list: [],
 			access_people_offers: { offers: [] },
+			access_people_files: KEPT,
 			access_people_handover: { projects: [], known: true, candidates: [] },
 			access_devices_list: [DEVICES[0]],
 			access_routing_get: { mode: 'any_approve', deviceId: null, deviceName: null },
@@ -1270,6 +1294,73 @@ for (const mode of ['dark', 'light'] as const) {
 			await expect(row).toContainText('Yours now');
 			await expect(row.getByRole('button', { name: 'Open Client website' })).toBeVisible();
 			await page.screenshot({ path: shotPath(testInfo, `handover-done-${mode}.png`) });
+			expect(pageErrors).toEqual([]);
+		});
+
+		test(`the other files of somebody who left are kept, and deleted on a person’s word (${mode})`, async ({
+			page,
+		}, testInfo) => {
+			const over = {
+				...KEPT,
+				endedAt: NOW - 31 * 86_400_000,
+				askAt: NOW - 86_400_000,
+				due: true,
+				deleteFrom: NOW - 86_400_000,
+			};
+			const { pageErrors, mock } = await bootT1(page, mode, {
+				responses: {
+					access_people_list: { people: [NED, ENDED] },
+					access_people_leaving: {
+						person: { ...ENDED, leaving: { total: 1, left: 1 } },
+						list: { items: [], keysKnown: true },
+					},
+					access_people_handover: { projects: [], known: true, candidates: [] },
+				},
+			});
+			await expect(page.getByRole('main')).toBeVisible({ timeout: MIN });
+			await go(page, '/settings/members?leaving=p-tobi');
+			const row = page.locator('[data-leaving-files]');
+			await expect(row).toContainText('Kept until');
+			await expect(page.getByText('3120 files, 2.3 GB')).toBeVisible();
+			await expect(page.getByRole('button', { name: 'Delete them…' })).toHaveCount(0);
+			await row.scrollIntoViewIfNeeded();
+			await page.screenshot({ path: shotPath(testInfo, `other-files-${mode}.png`) });
+			await row.getByRole('button', { name: 'Change…' }).click();
+			const keep = page.locator('[data-state="keep-files"]');
+			await keep.getByRole('radio', { name: /Until you decide/ }).check();
+			await page.screenshot({ path: shotPath(testInfo, `other-files-keep-${mode}.png`) });
+			mock.respond('access_people_files_keep', over);
+			mock.respond('access_people_files', over);
+			await keep.getByRole('button', { name: 'Save' }).click();
+			const args = (cmd: string) => mock.calls.filter((c) => c.cmd === cmd).map((c) => c.args);
+			await expect(row).toContainText('Delete them, or keep them longer?');
+			expect(args('access_people_files_keep')).toEqual([{ principalId: 'p-tobi', days: null }]);
+			await page.screenshot({ path: shotPath(testInfo, `other-files-due-${mode}.png`) });
+
+			await row.getByRole('button', { name: 'Delete them…' }).click();
+			const dialog = page.locator('[data-state="delete-files"]');
+			await expect(dialog.getByRole('button', { name: 'Keep them' })).toBeFocused();
+			await page.screenshot({ path: shotPath(testInfo, `other-files-delete-${mode}.png`) });
+			const yes = dialog.getByRole('button', { name: 'Delete for good' });
+			await yes.evaluate((b: HTMLButtonElement) => b.click());
+			expect(args('access_people_files_delete')).toEqual([]);
+			const going = {
+				...over,
+				due: false,
+				there: null,
+				deletingAt: NOW,
+				deletedBy: 'ned',
+				gone: { files: 3_628, bytes: 3_159_569_203 },
+			};
+			mock.respond('access_people_files_delete', going);
+			mock.respond('access_people_files', going);
+			await yes.click();
+			await expect(row).toContainText('Being deleted');
+			expect(args('access_people_files_delete')).toEqual([{ principalId: 'p-tobi' }]);
+			mock.respond('access_people_files', { ...going, deletedAt: NOW });
+			await expect(row).toContainText('Deleted for good');
+			await expect(page.getByText('Nothing of tobi’s was deleted')).toHaveCount(0);
+			await page.screenshot({ path: shotPath(testInfo, `other-files-deleted-${mode}.png`) });
 			expect(pageErrors).toEqual([]);
 		});
 

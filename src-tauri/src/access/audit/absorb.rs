@@ -335,7 +335,8 @@ mod tests {
         // Access page on a server `0008_agent_lists`, the list for somebody who
         // left `0009_leaving`, their projects `0010_handovers`,
         // access to GitHub `0011_services`, a key for each AI service
-        // `0012_more_shared_keys`, stopping an agent `0013_stopped_agents`.
+        // `0012_more_shared_keys`, stopping an agent `0013_stopped_agents`, the
+        // files of somebody who left `0014_kept_files`.
         assert_eq!(
             applied,
             [
@@ -351,7 +352,8 @@ mod tests {
                 "0010_handovers",
                 "0011_services",
                 "0012_more_shared_keys",
-                "0013_stopped_agents"
+                "0013_stopped_agents",
+                "0014_kept_files",
             ]
         );
 

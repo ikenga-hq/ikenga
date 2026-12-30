@@ -291,6 +291,10 @@ pub fn install_t1(
             if let Err(e) = people.finish_handovers().await {
                 tracing::warn!("people: finishing a hand-over: {e}");
             }
+            if let Err(e) = people.finish_files().await {
+                tracing::warn!("people: deleting files: {e}");
+            }
+            people.watch_files().await;
         });
     }
     install_broker_host(BrokerHost {

@@ -44,6 +44,8 @@ pub mod handover;
 #[cfg(target_os = "linux")]
 pub mod handover_child;
 #[cfg(target_os = "linux")]
+pub mod kept_files;
+#[cfg(target_os = "linux")]
 pub mod leaving;
 pub mod members;
 pub mod migrations;
@@ -656,6 +658,9 @@ const OWNER_OFF_CLOSED: &[&str] = &[
     "access_member_restore",
     "access_member_set_role",
     "access_people_end",
+    "access_people_files",
+    "access_people_files_delete",
+    "access_people_files_keep",
     "access_people_handover",
     "access_people_handover_cancel",
     "access_people_handover_keep",

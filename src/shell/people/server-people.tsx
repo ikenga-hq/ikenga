@@ -51,7 +51,7 @@ function leftLine(p: ServerPerson): string | null {
 	if (!p.leaving) return null;
 	const { left, total } = p.leaving;
 	if (left === 0) return 'Everything that was left for you is settled.';
-	return `${left} of ${count(total, 'thing')} left for you: keys to replace, and places outside Ikenga.`;
+	return `${left} of ${count(total, 'thing')} left for you, on their page.`;
 }
 
 export function ServerPeople({ may }: { may: boolean }) {
@@ -329,9 +329,10 @@ function BringBack({
 			}
 		>
 			<p className="m-0">
-				{p.username} signs in with a new password and pairs their devices again. Their projects,
-				conversations and files are where they were, and the people they share projects with can
-				work there again.
+				{p.username} signs in with a new password and pairs their devices again.{' '}
+				{p.filesDeleted
+					? 'Their files and conversations were deleted, so they start with an empty account.'
+					: 'Their projects, conversations and files are where they were, and the people they share projects with can work there again.'}
 			</p>
 			<p className="m-0 text-muted-foreground">
 				The rest doesn’t come back by itself: they add their own keys and AI sign-ins again, turn

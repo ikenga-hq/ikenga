@@ -1448,6 +1448,75 @@ fn t1_root_broker_a_project_goes_to_a_new_owner() {
         // Everything of Tobi's is read by a process that can do nothing else.
         let now = running_as(28_261);
         assert!(now.iter().all(|c| c.contains("--read-only")), "{now:?}");
+
+        // What is left of theirs: kept, and not to be deleted yet.
+        let files = rpc(&broker, &ned, "access_people_files", who.clone()).await;
+        assert_eq!(files["data"]["due"], false, "{files}\n{}", broker.log());
+        assert_eq!(files["data"]["trouble"], Value::Null, "{files}");
+        assert_eq!(files["data"]["there"]["projects"]["files"], 6, "{files}");
+        let delete = "access_people_files_delete";
+        let early = rpc(&broker, &ned, delete, who.clone()).await;
+        assert!(
+            early["error"].as_str().unwrap().contains("30 days"),
+            "{early}"
+        );
+        // 40 days later.
+        let db =
+            sqlx::sqlite::SqliteConnectOptions::new().filename(root.join("operator/accounts.db"));
+        let db = sqlx::SqlitePool::connect_with(db).await.unwrap();
+        for sql in [
+            "UPDATE ended_access SET ended_at = ended_at - 3456000000",
+            "UPDATE kept_files SET ask_at = ask_at - 3456000000",
+        ] {
+            sqlx::query(sql).execute(&db).await.unwrap();
+        }
+        db.close().await;
+        let gone = rpc(&broker, &ned, delete, who.clone()).await;
+        assert_eq!(gone["ok"], true, "{gone}\n{}", broker.log());
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let files = rpc(&broker, &ned, "access_people_files", who.clone()).await;
+            if files["data"]["deletedAt"].is_i64() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{files}\n{}", broker.log());
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let data = tobi_home.parent().unwrap().join("data");
+        for dir in [&tobi_home, &data, &data.join("tmp")] {
+            let meta = dir.symlink_metadata().unwrap();
+            assert_eq!(
+                (meta.uid(), meta.gid()),
+                (28_261, host_gid("ik-t1give-tobi"))
+            );
+            assert_eq!(
+                meta.permissions().mode() & 0o7777,
+                0o700,
+                "{}",
+                dir.display()
+            );
+        }
+        assert!(everything(&tobi_home, 28_261).is_empty());
+        let aside = std::fs::read_dir(root.join("operator/removing")).unwrap();
+        assert_eq!(aside.count(), 0);
+        // What others took over is theirs.
+        assert!(new.join(".env").exists() && nkem_home.join("notes/a.md").exists());
+
+        // They can come back, to an empty place that works.
+        let back = json!({ "principalId": tobi_id, "password": PASSWORD });
+        let back = rpc(&broker, &ned, "access_people_restore", back).await;
+        assert_eq!(back["ok"], true, "{back}\n{}", broker.log());
+        let tobi = login(&broker, "t1give-tobi", PASSWORD).await;
+        makes(
+            &broker,
+            &tobi,
+            "cd $HOME && touch again",
+            &tobi_home.join("again"),
+        )
+        .await;
+        let list = rpc(&broker, &tobi, "project_list", json!({})).await;
+        assert_eq!(list["ok"], true, "{list}\n{}", broker.log());
+        assert!(!list.to_string().contains("Client website"), "{list}");
     });
     drop(broker);
     drop(users);

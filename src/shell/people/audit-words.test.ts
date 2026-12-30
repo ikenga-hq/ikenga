@@ -151,6 +151,22 @@ describe('the words of the audit log', () => {
 		expect(said('Figma', 'own', 'open')).toBe('Opened Figma again on the list for tobi');
 	});
 
+	it('says how long files are kept, and how much was deleted', () => {
+		const kept = (until: number | null) =>
+			say('person.files_kept', { subjectName: 'tobi', detail: { until } });
+		expect(kept(null)).toBe('Chose to keep tobi’s files until somebody decides');
+		expect(kept(Date.UTC(2031, 2, 14, 12))).toMatch(/^Chose to keep tobi’s files until .*2031/);
+		const gone = row({
+			kind: 'person.files_deleted',
+			subjectName: 'tobi',
+			detail: { files: 1, bytes: 2048, projects: 2 },
+		});
+		expect(inWords(gone)).toEqual({
+			what: 'Had tobi’s files deleted for good',
+			about: '1 file, 2.0 KB',
+		});
+	});
+
 	it('says what a pairing gave, from the level that is stored', () => {
 		expect(say('pair.allowed', { target: 'Pixel 9', detail: { tier: 'approve' } })).toBe(
 			'Paired Pixel 9. It may watch, instruct and answer'

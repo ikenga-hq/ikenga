@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
 	accessPeopleLeavingAdd: vi.fn(),
 	accessPeopleLeavingRemove: vi.fn(),
 	accessPeopleHandover: vi.fn(),
+	accessPeopleFiles: vi.fn(),
 }));
 
 vi.mock('@/lib/access/client', async (orig) => ({
@@ -45,6 +46,7 @@ const tobi = (over: Partial<ServerPerson> = {}): ServerPerson => ({
 	pendingInvites: 0,
 	outsideLinks: 0,
 	pausedLinks: 2,
+	filesDeleted: false,
 	sharedProjects: [{ projectId: 'a', name: 'site', people: ['nkem'] }],
 	...over,
 });
@@ -88,6 +90,20 @@ beforeEach(() => {
 	});
 	mocks.accessPeopleLeaving.mockResolvedValue(list());
 	mocks.accessPeopleHandover.mockResolvedValue({ projects: [], known: true, candidates: [] });
+	mocks.accessPeopleFiles.mockResolvedValue({
+		endedAt: 1,
+		askAt: null,
+		due: false,
+		deleteFrom: 1,
+		keptBy: null,
+		there: null,
+		trouble: null,
+		deletingAt: null,
+		deletedBy: null,
+		deletedAt: null,
+		gone: null,
+		problem: null,
+	});
 });
 afterEach(() => {
 	cleanup();
