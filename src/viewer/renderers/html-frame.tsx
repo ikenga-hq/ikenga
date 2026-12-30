@@ -148,6 +148,8 @@ function LocalHtmlFrame({ path, paneId, chromeless, unsaved }: HtmlFrameProps) {
 	// again while someone reads it.
 	const place = useRef<{ x: number; y: number; back: boolean } | null>(null);
 	const [view, setView] = useState<{ src: string; frame: number } | null>(null);
+	// Not made for Ikenga: it gets the white a browser puts behind a page.
+	const [plain, setPlain] = useState(false);
 	// Now and then the browser drops a new address that comes while the frame is
 	// loading, and stays on the old page. It gets a new frame then.
 	const loading = useRef(true);
@@ -330,6 +332,7 @@ function LocalHtmlFrame({ path, paneId, chromeless, unsaved }: HtmlFrameProps) {
 			} else if (m.kind === 'scrolled') {
 				place.current = { x: m.x, y: m.y, back: place.current?.back ?? false };
 			} else if (m.kind === 'ready') {
+				setPlain(m.themed === false);
 				if (place.current?.back) {
 					place.current.back = false;
 					postToChild({ kind: 'scroll-to', x: place.current.x, y: place.current.y });
@@ -433,7 +436,7 @@ function LocalHtmlFrame({ path, paneId, chromeless, unsaved }: HtmlFrameProps) {
 				// instead would silently stop working the day another renderer
 				// picks the same flags.
 				data-artifact-frame="true"
-				className="h-full w-full flex-1 border-0 bg-background"
+				className={cn('h-full w-full flex-1 border-0', plain ? 'bg-white' : 'bg-background')}
 			/>
 			{pick && <CommentCard {...pick} path={path} paneId={paneId} onClose={() => setPick(null)} />}
 			{/* Right-click on an iframe-internal element can't use a real DOM
