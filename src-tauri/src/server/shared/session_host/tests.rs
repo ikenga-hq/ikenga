@@ -19,8 +19,9 @@ use crate::server::shared::notifications::Notification;
 
 /// A `claude` driven by words in the prompt. It works in the session's
 /// folder and leaves there `starts` (one line per process: pid and args),
-/// `account` (one per process: whose Claude it was told to use) and `input`
-/// (every line it was sent).
+/// `account` (one per process: whose Claude it was told to use), `pass` (the
+/// same where it stands in for another engine) and `input` (every line it was
+/// sent).
 ///
 /// * `hold` — starts answering, then waits for the file `gate`.
 /// * `slow` — starts answering, then waits to be interrupted.
@@ -53,6 +54,7 @@ const STUB_CLAUDE: &str = r#"#!/bin/sh
 sid="stub-$$"; prev=""
 for a in "$@"; do [ "$prev" = "--resume" ] && sid="$a"; prev="$a"; done
 printf '%s %s %s\n' "$ANTHROPIC_BASE_URL" "$ANTHROPIC_AUTH_TOKEN" "$CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST" >> account
+printf '%s\n' "$IKENGA_AI_PASS" >> pass
 printf '%s %s\n' "$IKENGA_GITHUB_URL" "$IKENGA_GITHUB_PASS" >> github
 case " $* " in *" --print "*) ;; *)
   if [ -e no-terminal ]; then echo "No conversation found"; exit 1; fi
@@ -2767,6 +2769,11 @@ mod shared_key {
         Some((url.to_string(), pass.to_string()))
     }
 
+    /// What the last one that started was told as another engine: only the pass.
+    fn pass(b: &Bench) -> String {
+        b.lines("pass").pop().unwrap()
+    }
+
     /// Ask as that Claude would.
     async fn ask((url, pass): &(String, String)) -> u16 {
         let body = json!({ "model": "claude-opus-5-6", "max_tokens": 9, "messages": [] });
@@ -2927,12 +2934,12 @@ mod shared_key {
         let s = host.create(codex).await.unwrap();
         assert_eq!(account(&s), Some(Account::Shared));
         says(&s, "c1", "hi").await;
-        assert!(told(&b).is_some());
+        assert!(pass(&b).starts_with("ikr_"));
 
         switch(&s, "claude-code").await;
         assert_eq!(account(&s), Some(Account::Own));
         says(&s, "c2", "And the heron").await;
-        assert_eq!(told(&b), None);
+        assert_eq!((told(&b), pass(&b)), (None, String::new()));
         let id = s.id.clone();
         host.shutdown().await;
         drop((s, host));
@@ -2944,7 +2951,7 @@ mod shared_key {
         switch(&s, "codex").await;
         assert_eq!(account(&s), Some(Account::Shared));
         says(&s, "c3", "And the otter").await;
-        assert!(told(&b).is_some());
+        assert!(pass(&b).starts_with("ikr_"));
         host.shutdown().await;
     }
 

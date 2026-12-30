@@ -278,7 +278,7 @@ pub async fn update(db: &PaDb, row: &SessionRow) -> Result<(), String> {
     sqlx::query(
         "UPDATE chi_cache SET engine_id = ?, external_id = ?, title = ?, brief = ?, model = ?, mode = ?, \
              live_state = ?, status = ?, error = ?, archived_at = ?, log_epoch = ?, \
-             last_seen_at = ?, \
+             last_seen_at = ?, account = ?, \
              ended_at = CASE WHEN ? THEN NULL ELSE ? END \
          WHERE run_id = ? AND session_mode = 'live'",
     )
@@ -294,6 +294,7 @@ pub async fn update(db: &PaDb, row: &SessionRow) -> Result<(), String> {
     .bind(row.archived_at)
     .bind(&row.log_epoch)
     .bind(&row.last_seen_at)
+    .bind(row.account.map(Account::as_str))
     .bind(row.state.is_busy())
     .bind(&row.last_seen_at)
     .bind(&row.id)
