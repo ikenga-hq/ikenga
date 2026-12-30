@@ -33,7 +33,9 @@ use crate::server::shared::ai_account::{self, Account, SharedRun};
 use crate::server::shared::chi_exec::{self, now_iso};
 use crate::server::shared::chi_runner;
 use crate::server::shared::service_access::{GithubPass, ServiceRun};
-use crate::server::shared::spending::{self, Agent, Allowance, Amount, Billing, Cost, LIMIT_CODE, NOT_COUNTED, Spending};
+use crate::server::shared::spending::{
+    self, Agent, Allowance, Amount, Billing, Cost, Spending, LIMIT_CODE, NOT_COUNTED,
+};
 
 type Reply<T> = oneshot::Sender<Result<T, HostError>>;
 
