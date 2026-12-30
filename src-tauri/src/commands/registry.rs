@@ -533,5 +533,15 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         ai_accounts::ai_key_change,
         ai_accounts::ai_key_stop,
         ai_accounts::ai_account_default,
+        services::services,
+        services::service_key_test,
+        services::service_connect,
+        services::service_disconnect,
+        services::service_repos,
+        services::service_give,
+        services::service_end,
+        services::service_ask,
+        services::service_request,
+        services::service_answer,
     ]
 }

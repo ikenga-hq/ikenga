@@ -202,6 +202,10 @@ pub async fn dispatch(
         // A Claude key for everybody on a server with accounts.
         "ai_accounts" | "ai_key_test" | "ai_key_share" | "ai_key_change" | "ai_key_stop"
         | "ai_account_default" => super::ai_key::dispatch(env, ctx, cmd, args).await,
+        // Who may use GitHub with the organization's key, and what waits.
+        "services" | "service_key_test" | "service_connect" | "service_disconnect"
+        | "service_repos" | "service_give" | "service_end" | "service_ask" | "service_request"
+        | "service_answer" => super::services::dispatch(env, ctx, cmd, args).await,
         // Host health for the admin Server card (admin only).
         "server_health" => crate::server::host_health::dispatch(env, ctx).await,
         // Is the sender approvals socket live? Any authenticated caller; a bool.

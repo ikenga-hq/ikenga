@@ -63,6 +63,7 @@ pub mod runtime;
 pub mod scaffold;
 pub mod screenshot;
 pub mod secrets;
+pub mod services;
 pub mod sessions;
 pub mod settings_kv;
 pub mod skill_roster;

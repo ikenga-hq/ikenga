@@ -37,15 +37,16 @@ import { iykeFetch } from '@/lib/iyke/client';
 import { decideHookGateRemote } from '@/lib/iyke/terminal-hooks';
 import { asKnownNotificationAction } from '@/lib/notifications/action-kind';
 import { usePaneStore } from '@/lib/panes/pane-store';
-import { type NotificationRow, notificationsList } from '@/lib/tauri-cmd';
+import { GITHUB_ROUTE, serviceAskOf } from '@/lib/services';
 import { leadsToSpending, SPENDING_ROUTE } from '@/lib/spending';
+import { type NotificationRow, notificationsList } from '@/lib/tauri-cmd';
 import { isRemoteWebSession } from '@/lib/transport';
-import { openConversation, openRunConversation } from '@/shell/conversations/open';
-import { conversationsEnabled } from '@/shell/conversations/store';
 import { notificationFix } from '@/lib/wsl-health/copy';
 import { cachedWslHealth } from '@/lib/wsl-health/query';
 import { useWslHealthUi } from '@/lib/wsl-health/store';
 import { normalizeWslDistro } from '@/lib/wsl-health/tabs';
+import { openConversation, openRunConversation } from '@/shell/conversations/open';
+import { conversationsEnabled } from '@/shell/conversations/store';
 
 // Duplicated from `src/shell/status-bar.tsx`'s `NGWA_LINKS` rather than
 // imported: this module is reached from the popover, and `status-bar.tsx`
@@ -398,6 +399,12 @@ export function notificationActionButtons(
 				variant: 'ghost',
 				run: () => navigate(SPENDING_ROUTE),
 			},
+		];
+	}
+	// One about GitHub is answered by `ServiceAnswer`, under all of what it is.
+	if (serviceAskOf(row)) {
+		return [
+			{ id: 'open', label: 'Open GitHub', variant: 'ghost', run: () => navigate(GITHUB_ROUTE) },
 		];
 	}
 	const block = viewerBlock(row, hostReason) ?? hostReason;

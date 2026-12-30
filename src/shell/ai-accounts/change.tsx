@@ -2,12 +2,8 @@
 // itself, and ending it.
 
 import { useQuery } from '@tanstack/react-query';
-import { type ReactNode, useId, useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 
-import { Dialog, DialogContent } from '@/components/ui/dialog';
-import { PanelButton } from '@/components/ui/panel-button';
-import { whyRefused } from '@/lib/ai-accounts';
-import { personOnly } from '@/lib/person-only';
 import { invalidateSpending, spendingQueryOptions } from '@/lib/queries/spending';
 import { queryClient } from '@/lib/query-client';
 import {
@@ -18,16 +14,8 @@ import {
 	type SharedKey,
 	type SharedKeyUse,
 } from '@/lib/tauri-cmd';
-import {
-	ConfirmDialog,
-	DIALOG,
-	DIALOG_BODY,
-	DialogFoot,
-	DialogHead,
-	FIELD,
-	FIELD_ERROR,
-	LABEL,
-} from '@/shell/people/parts';
+import { ConfirmDialog, FIELD, LABEL } from '@/shell/people/parts';
+import { Sheet, useChange } from '@/shell/people/sheet';
 
 import { KeyField } from './key-field';
 import {
@@ -49,82 +37,6 @@ interface Props {
 	onClose: () => void;
 	onDone: (data: AiAccounts, said: string) => void;
 	onSignIn: () => void;
-}
-
-/** One change at a time: what is asked for, and its button. */
-function useChange(onDone: Props['onDone'], failed: string) {
-	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState<string | null>(null);
-	const run = async (change: () => Promise<AiAccounts>, said: string) => {
-		if (busy) return;
-		setBusy(true);
-		setError(null);
-		try {
-			onDone(await change(), said);
-		} catch (e) {
-			setError(`${failed} ${whyRefused(e)}`);
-			setBusy(false);
-		}
-	};
-	return { busy, error, run };
-}
-
-function Sheet({
-	state,
-	title,
-	about,
-	act,
-	acting,
-	busy,
-	error,
-	ready = true,
-	onClose,
-	onSubmit,
-	children,
-}: {
-	state: string;
-	title: string;
-	about: string;
-	act: string;
-	acting: string;
-	busy: boolean;
-	error: string | null;
-	ready?: boolean;
-	onClose: () => void;
-	onSubmit: () => void;
-	children: ReactNode;
-}) {
-	return (
-		<Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
-			<DialogContent data-state={state} className={DIALOG}>
-				<form
-					noValidate
-					onSubmit={(e) => {
-						e.preventDefault();
-						onSubmit();
-					}}
-				>
-					<DialogHead title={title}>{about}</DialogHead>
-					<div className={DIALOG_BODY}>
-						{children}
-						{error && (
-							<p role="alert" className={FIELD_ERROR}>
-								{error}
-							</p>
-						)}
-					</div>
-					<DialogFoot>
-						<PanelButton kind="outline" disabled={busy} onClick={onClose}>
-							Cancel
-						</PanelButton>
-						<PanelButton {...personOnly} type="submit" kind="primary" disabled={busy || !ready}>
-							{busy ? acting : act}
-						</PanelButton>
-					</DialogFoot>
-				</form>
-			</DialogContent>
-		</Dialog>
-	);
 }
 
 export function ChangeKey({ what, ...props }: Props & { what: Changing }) {

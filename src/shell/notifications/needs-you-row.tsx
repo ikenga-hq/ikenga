@@ -2,12 +2,11 @@
 // keys, and what happened to a decision.
 
 import type { Ref } from 'react';
-import { SpendAnswer } from '@/components/spending/answer';
+import { hasOwnAnswer, OwnAnswer } from '@/components/own-answer';
 import { PanelButton } from '@/components/ui/panel-button';
 import { cn } from '@/components/ui/utils';
 import { askOf, requestSentence } from '@/lib/queries/needs-you';
 import { formatRelativeTime } from '@/lib/relative-time';
-import { spendAskOf } from '@/lib/spending';
 import type { NotificationRow } from '@/lib/tauri-cmd';
 import {
 	ASK_HOLD_MS,
@@ -16,8 +15,9 @@ import {
 	type NotificationActionButton,
 } from './actions';
 import { engineOf } from './asker';
+import { RequestText } from './request-text';
 
-export { PanelButton };
+export { PanelButton, RequestText };
 
 export type RowButton = Omit<NotificationActionButton, 'id' | 'run'> & {
 	id: NotificationActionButton['id'] | 'dismiss';
@@ -102,34 +102,6 @@ export function TimeLeft({ row, now }: { row: NotificationRow; now: number }) {
 	);
 }
 
-const LONG_LINES = 12;
-const LONG_CHARS = 900;
-
-/** The whole request. It wraps and is never cut; a long one scrolls, and then
- *  the box is a Tab stop so the keyboard can reach the rest. */
-export function RequestText({ text }: { text: string }) {
-	const long = text.length > LONG_CHARS || text.split('\n').length > LONG_LINES;
-	const box =
-		'rounded-[var(--radius-sm)] border border-border bg-[var(--bg-sunken)] px-2.5 py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring';
-	const words = (
-		<pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed text-foreground [overflow-wrap:anywhere]">
-			{text}
-		</pre>
-	);
-	if (!long) return <div className={box}>{words}</div>;
-	return (
-		<section
-			// biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region must be reachable by keyboard
-			tabIndex={0}
-			aria-label="The whole request"
-			data-request-scroll=""
-			className={cn(box, 'max-h-64 overflow-y-auto')}
-		>
-			{words}
-		</section>
-	);
-}
-
 /** One filled button per row at most; the first other one gets the outline. */
 export function buttonKind(b: RowButton, i: number, all: readonly RowButton[]) {
 	if (b.id === 'allow' || b.id === 'fix') return 'primary' as const;
@@ -173,8 +145,9 @@ export function NeedsYouRow({
 	onFocus: () => void;
 	rowRef: Ref<HTMLLIElement>;
 }) {
-	const spend = row.resolvedAt == null && row.can_decide !== false ? spendAskOf(row) : null;
-	const isAsk = row.kind === 'permission' && !spendAskOf(row);
+	const own = hasOwnAnswer(row);
+	const answers = own && row.resolvedAt == null && row.can_decide !== false;
+	const isAsk = row.kind === 'permission' && !own;
 	const ask = askOf(row);
 	const failed = row.kind === 'run_failed' || row.kind === 'violation';
 	const text = isAsk ? ask?.text || row.body : null;
@@ -185,7 +158,7 @@ export function NeedsYouRow({
 		<PanelButton
 			key={b.id}
 			data-needs-you-act={b.id}
-			kind={spend ? 'quiet' : buttonKind(b, i, buttons)}
+			kind={answers ? 'quiet' : buttonKind(b, i, buttons)}
 			onClick={() => onAct(b.id)}
 		>
 			{b.label}
@@ -263,16 +236,11 @@ export function NeedsYouRow({
 					{outcome.state === 'sending' ? SENDING[outcome.decision] : DONE[outcome.decision]}
 				</p>
 			) : (
-				(spend || buttons.length > 0) &&
-				(spend && !over ? (
-					<SpendAnswer
-						requestId={spend.requestId}
-						limitUsd={spend.limitUsd}
-						about={row.title}
-						onAnswered={onAnswered}
-					>
+				(answers || buttons.length > 0) &&
+				(answers && !over ? (
+					<OwnAnswer row={row} onAnswered={onAnswered}>
 						{actions}
-					</SpendAnswer>
+					</OwnAnswer>
 				) : (
 					<div className="flex flex-wrap items-center gap-2">{actions}</div>
 				))

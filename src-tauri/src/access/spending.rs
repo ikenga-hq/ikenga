@@ -346,7 +346,7 @@ async fn stand(
 }
 
 /// Everybody who may change limits.
-async fn owners(store: &AccessStore, conn: &mut SqliteConnection) -> Sql<Vec<String>> {
+pub(super) async fn owners(store: &AccessStore, conn: &mut SqliteConnection) -> Sql<Vec<String>> {
     match store.meta().owner_principal_id {
         Some(id) => Ok(vec![id.to_string()]),
         None => {
@@ -408,7 +408,7 @@ fn request_key(id: &str) -> String {
 }
 
 /// Keep `notice` for `to`, and wake their phone if `push` names something.
-async fn tell(
+pub(super) async fn tell(
     store: &AccessStore,
     conn: &mut SqliteConnection,
     to: &str,
@@ -490,7 +490,7 @@ pub async fn handle(
         return Err(AccessError::new(Code::InvalidRequest, "`from` is required"));
     }
     let _one = rt.one.lock().await;
-    rt.heard(who, from, store.ai_key().version());
+    rt.heard(who, from, store.keys_version());
     let mut out = Outcome::default();
     for m in &batch.messages {
         let answer = match &m.say {
@@ -536,6 +536,24 @@ pub async fn handle(
                 store.ai_key().run_over(who, run);
                 Ok(None)
             }
+            Say::Services {
+                run,
+                session,
+                agent,
+                need,
+            } => {
+                let f = For {
+                    who: who.to_string(),
+                    run: run.clone(),
+                    session: session.clone(),
+                    agent: agent.clone(),
+                };
+                super::services::leave(store, from, f, *need).await.map(Some)
+            }
+            Say::ServicesOver { run } => {
+                store.services().run_over(who, run);
+                Ok(None)
+            }
         };
         match answer {
             Ok(answer) => out.done.push((m.id, answer)),
@@ -576,7 +594,7 @@ pub async fn handle(
         Err(e) => tracing::warn!("spending: {e}"),
     }
     out.changed = rt.news(who, from);
-    out.accounts_changed = rt.accounts_news(who, from, store.ai_key().version());
+    out.accounts_changed = rt.accounts_news(who, from, store.keys_version());
     Ok(out)
 }
 

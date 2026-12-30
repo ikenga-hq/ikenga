@@ -57,12 +57,15 @@ pub enum PushKind {
     /// A spending limit is near, or somebody asks to go past one. Goes to the
     /// phones that get asks; there is no switch of its own.
     Spending,
+    /// An agent waits for leave to do something in GitHub, or somebody asks
+    /// for access. Goes where `Spending` goes.
+    ServiceAsk,
     /// `access_push_test`: never user-selectable, always delivered.
     Test,
 }
 
 impl PushKind {
-    pub const ALL: [PushKind; 9] = [
+    pub const ALL: [PushKind; 10] = [
         PushKind::Permission,
         PushKind::RunFinished,
         PushKind::RunFailed,
@@ -71,11 +74,12 @@ impl PushKind {
         PushKind::Pairing,
         PushKind::Update,
         PushKind::Spending,
+        PushKind::ServiceAsk,
         PushKind::Test,
     ];
 
-    /// The kinds a subscription may select (everything but `spending` and
-    /// `test`).
+    /// The kinds a subscription may select (everything but `spending`,
+    /// `service_ask` and `test`).
     pub const SELECTABLE: [PushKind; 7] = [
         PushKind::Permission,
         PushKind::RunFinished,
@@ -96,6 +100,7 @@ impl PushKind {
             PushKind::Pairing => "pairing",
             PushKind::Update => "update",
             PushKind::Spending => "spending",
+            PushKind::ServiceAsk => "service_ask",
             PushKind::Test => "test",
         }
     }
@@ -113,7 +118,8 @@ impl PushKind {
             PushKind::RunFinished
             | PushKind::RunFailed
             | PushKind::RunCancelled
-            | PushKind::Spending => 86_400,
+            | PushKind::Spending
+            | PushKind::ServiceAsk => 86_400,
             PushKind::Invite => 259_200,
             PushKind::Update => 604_800,
             PushKind::Test => 300,

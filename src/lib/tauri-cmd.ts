@@ -580,7 +580,7 @@ export interface TextLine {
 }
 
 export interface TextSearchResult {
-	files: { path: string; lines: TextLine[]; /** There are more in it. */ more: boolean }[];
+	files: { path: string; lines: TextLine[] /** There are more in it. */; more: boolean }[];
 	/** It ended early: at its 5 seconds, or at 1,000 lines. */
 	stopped: 'time' | 'lines' | null;
 	/** Files it didn't look in. */
@@ -1033,12 +1033,7 @@ export async function notificationsRecordUpdate(
 // fix `failed`.
 
 export type WslHealthState =
-	| 'ok'
-	| 'host_offline'
-	| 'no_route'
-	| 'dns_only'
-	| 'wsl_down'
-	| 'not_installed';
+	'ok' | 'host_offline' | 'no_route' | 'dns_only' | 'wsl_down' | 'not_installed';
 
 export interface WslHealth {
 	state: WslHealthState;
@@ -1132,9 +1127,7 @@ export async function secretsDefaultNames(): Promise<string[]> {
  *  Serde tags this enum with `kind` and snake-cases the variants, so the
  *  wire shape is `{ kind: "workspace" } | { kind: "project", id } | ...`. */
 export type VaultScope =
-	| { kind: 'workspace' }
-	| { kind: 'project'; id: string }
-	| { kind: 'pkg'; id: string };
+	{ kind: 'workspace' } | { kind: 'project'; id: string } | { kind: 'pkg'; id: string };
 
 export async function secretsGetScoped(scope: VaultScope, key: string): Promise<string | null> {
 	return invoke('secrets_get_scoped', { scope, key });
@@ -4351,9 +4344,7 @@ export interface PkgWebviewCreateResult {
 /** What a person has to answer before the page is made: whether to stay signed
  *  in, or what to do when it couldn't be signed out. */
 export type PkgWebviewWait =
-	| { kind: 'ask' }
-	| { kind: 'not-signed-out'; why: string }
-	| { kind: 'unreadable'; why: string };
+	{ kind: 'ask' } | { kind: 'not-signed-out'; why: string } | { kind: 'unreadable'; why: string };
 
 export type PkgSignInChoice = 'stay' | 'out-on-close' | 'ask';
 
@@ -5833,13 +5824,7 @@ export async function windowRemoveSurface(
 // ── Chi-first agent surface (plans/2026-08-08-ikenga-chi-first WP-01) ─────────
 
 export type ChiRunStatus =
-	| 'queued'
-	| 'running'
-	| 'awaiting_auth'
-	| 'done'
-	| 'failed'
-	| 'cancelled'
-	| 'timed_out';
+	'queued' | 'running' | 'awaiting_auth' | 'done' | 'failed' | 'cancelled' | 'timed_out';
 
 export interface ChiRunResult {
 	run_id: string;
@@ -6095,8 +6080,7 @@ export async function sessionAttachmentRead(
 /** What a followed conversation says: a message of docs/chat/spec.md §6.2 as
  *  JSON, or its end. Mirrors `SocketFrame` in `commands/sessions.rs`. */
 export type SessionSocketFrame =
-	| { kind: 'message'; data: string }
-	| { kind: 'close'; code: number; reason: string };
+	{ kind: 'message'; data: string } | { kind: 'close'; code: number; reason: string };
 
 /** Desktop only, and only for `transport/chat-channel.ts`: follow a
  *  conversation. The answer is the connection's id. */
@@ -7152,3 +7136,140 @@ export const aiKeyStop = () => invoke<AiAccounts>('ai_key_stop');
 /** The caller's own default. */
 export const aiAccountDefault = (account: AiAccount) =>
 	invoke<AiAccounts>('ai_account_default', { account });
+
+// ─── Services: GitHub ─────────────────────────────────────────────────────────
+// One key for GitHub on a server with accounts, and what each person and agent
+// may do with it. Ikenga adds the key to what they send, so nobody has it. A
+// change that has to be asked for waits as a request. Changes arrive as
+// `ai-accounts://changed`.
+
+/** `ask`: changes wait until somebody answered. */
+export type ServiceLevel = 'look' | 'ask' | 'use';
+export interface ServiceGrant {
+	level: ServiceLevel;
+	/** As `owner/name`, in small letters. `null`: every project the key can see. */
+	repos: string[] | null;
+	ends_at: number | null;
+	ask_before_deleting: boolean;
+}
+export interface ServiceSubject {
+	scope: 'person' | 'agent';
+	/** A person, or an agent as `<person>/<seat>`. */
+	subject_id: string;
+}
+export type ServiceGranted = ServiceSubject & {
+	person_id: string;
+	name: string;
+	given_at: number;
+	/** The most an agent can have. `null`: its person has nothing. */
+	person_level: ServiceLevel | null;
+	week: { used: number; asked: number; refused: number };
+	last_used_at: number | null;
+} & (
+		| ({ ended: false } & ServiceGrant)
+		| { ended: true; level: null; repos: string[]; ends_at: number | null }
+	);
+/** A kind of change that needs no more asking in one project. */
+export type ServiceAlways = ServiceSubject & {
+	name: string;
+	/** "merge pull requests" */
+	words: string;
+	repo: string;
+	action: string;
+};
+export interface ServiceAsk {
+	id: string;
+	/** `use`: one change waits. `access`: somebody wants more. */
+	kind: 'use' | 'access';
+	person_id: string;
+	person_name: string;
+	/** `null`: the person, or a run of theirs without a name. */
+	agent_id: string | null;
+	agent_name: string | null;
+	repo: string | null;
+	/** Of `access`: what is asked for. */
+	level: ServiceLevel | null;
+	reason: string;
+	/** Of `use`: "merge pull request #212", after "wants to". */
+	words: string;
+	deletes: boolean;
+	asked_at: number;
+	ends_at: number;
+	state: 'waiting' | 'sending' | 'done' | 'denied' | 'unknown' | 'over';
+	answered_by: string | null;
+	answered_at: number | null;
+	/** What GitHub answered. */
+	status: number | null;
+	person_level: ServiceLevel | null;
+	can_answer: boolean;
+	can_always: boolean;
+	always_words: string | null;
+	/** Of `access`: what a yes gives, beside what is there already. */
+	would?: ServiceGrant;
+}
+export interface ServiceRequest extends ServiceAsk {
+	method: string | null;
+	path: string | null;
+	/** All of what is sent, to read. */
+	body: string | null;
+	answer_text: string | null;
+}
+export interface ServiceKey {
+	state: 'working' | 'refused' | 'unreachable';
+	state_at: number;
+	/** These are only for the owner. */
+	account?: string;
+	last4?: string;
+	added_at?: number;
+	added_by?: string | null;
+	tested_at?: number;
+}
+export interface Services {
+	/** This kind of server can give access to services. */
+	available: boolean;
+	can_manage: boolean;
+	key: ServiceKey | null;
+	/** What the caller may do. */
+	me: ServiceGrant | null;
+	/** The owner sees everybody's; anyone else their own and their agents'. */
+	grants: ServiceGranted[];
+	always: ServiceAlways[];
+	/** To choose from. Empty for anyone but the owner. */
+	people: { id: string; name: string; owner: boolean }[];
+	agents: { id: string; name: string; person_id: string }[];
+	asks: ServiceAsk[];
+}
+export type ServiceKeyRefusal = 'not_a_key' | 'refused' | 'unreachable';
+export type ServiceKeyTested =
+	| { ok: true; account: string; last4: string }
+	| { ok: false; reason: ServiceKeyRefusal; message: string };
+export type ServiceAnswer = 'once' | 'always' | 'deny' | 'give';
+
+export const services = () => invoke<Services>('services');
+/** Asks GitHub whose key it is. Nothing is kept. */
+export const serviceKeyTest = (key: string) =>
+	invoke<ServiceKeyTested>('service_key_test', { key });
+/** Also replaces the key that is there. */
+export const serviceConnect = (key: string) => invoke<Services>('service_connect', { key });
+export const serviceDisconnect = () => invoke<Services>('service_disconnect');
+/** The projects the key can see. `more`: there are more than these. */
+export const serviceRepos = () => invoke<{ repos: string[]; more: boolean }>('service_repos');
+/** In place of what the person or agent had. `askId`: the request it answers. */
+export const serviceGive = (to: ServiceSubject, grant: ServiceGrant, askId?: string) =>
+	invoke<Services>('service_give', { ...to, ...grant, ask_id: askId ?? null });
+/** All of it, or one kind of change that needed no more asking. */
+export const serviceEnd = (
+	{ scope, subject_id }: ServiceSubject,
+	always?: Pick<ServiceAlways, 'repo' | 'action'>
+) =>
+	invoke<Services>('service_end', {
+		scope,
+		subject_id,
+		...(always ? { repo: always.repo, action: always.action } : {}),
+	});
+/** The caller asks for more, for themselves. */
+export const serviceAsk = (repo: string | null, level: ServiceLevel, reason: string) =>
+	invoke<Services>('service_ask', { repo, level, reason });
+export const serviceRequest = (id: string) => invoke<ServiceRequest>('service_request', { id });
+export const serviceAnswer = (id: string, answer: ServiceAnswer) =>
+	invoke<Services>('service_answer', { id, answer });

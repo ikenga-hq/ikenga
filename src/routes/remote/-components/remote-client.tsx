@@ -25,11 +25,11 @@ import {
 	disabledReason,
 	parseAccessError,
 } from '@/lib/access/client';
+import type { ConversationSource } from '@/lib/conversation/use-conversation';
 import { fetchStatuslineSnapshots } from '@/lib/iyke/terminal-hooks';
 import { closeResolvedNotifications, OPEN_NOTIFICATIONS_EVENT } from '@/lib/pwa/deeplink';
-import type { ConversationSource } from '@/lib/conversation/use-conversation';
 import { useOnline } from '@/lib/pwa/use-online';
-import { openSpendRequests } from '@/lib/queries/needs-you';
+import { openOwnRequests } from '@/lib/queries/needs-you';
 import {
 	chiList,
 	chiResume,
@@ -39,13 +39,13 @@ import {
 	ptyTerminalList,
 	terminalSay,
 } from '@/lib/tauri-cmd';
-import { CANT_TELL, cantTell } from '@/terminal/agent-cli';
 import { useConversationsEnabled } from '@/shell/conversations/store';
 import { D05_FOCUS } from '@/shell/people/focus';
 import { InstallHint } from '@/shell/pwa/install-hint';
 import { PushNudge } from '@/shell/pwa/push-nudge';
 import { PushOpenNotice, usePushOpenHandling } from '@/shell/pwa/push-open';
 import { PwaUpdateBanner } from '@/shell/pwa/pwa-update-banner';
+import { CANT_TELL, cantTell } from '@/terminal/agent-cli';
 
 import { ConversationScreen } from './conversation-screen';
 import { RemoteInbox, SectionHead } from './inbox';
@@ -83,16 +83,16 @@ export function useRemoteData() {
 			const st = await accessStatus();
 			setStatus(st);
 			setConnected(true);
-			const [terms, runs, rows, spending, foreground, reports] = await Promise.all([
+			const [terms, runs, rows, own, foreground, reports] = await Promise.all([
 				ptyTerminalList().catch(() => []),
 				chiList(null, 20).catch(() => []),
 				notificationsList({ kinds: ['permission'], limit: 20 }).catch(() => []),
-				openSpendRequests().catch(() => []),
+				openOwnRequests().catch(() => []),
 				ptyForegroundSnapshot().catch(() => ({})),
 				fetchStatuslineSnapshots<SessionReport>().catch(() => null),
 			]);
 			setSessions(sessionRows(terms, runs, foreground, reports));
-			setAsks([...rows, ...spending] as AnnotatedRow[]);
+			setAsks([...rows, ...own] as AnnotatedRow[]);
 			// plans/pwa S4 §7: drop "Approval needed" notifications for asks
 			// already answered (here or on another device).
 			void closeResolvedNotifications(rows).catch(() => 0);

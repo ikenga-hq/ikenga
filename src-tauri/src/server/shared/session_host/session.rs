@@ -31,6 +31,7 @@ use crate::server::shared::acp_mode::{AcpSessionMode, MODE_AUTO, MODE_DEFAULT, M
 use crate::server::shared::ai_account::{self, Account, SharedRun};
 use crate::server::shared::chi_exec::{self, now_iso};
 use crate::server::shared::chi_runner;
+use crate::server::shared::service_access::{GithubPass, ServiceRun};
 use crate::server::shared::spending::{
     self, Agent, Allowance, Amount, Billing, Cost, LIMIT_CODE, NOT_COUNTED,
 };
@@ -196,6 +197,8 @@ struct Handed {
     ended_by: Option<Actor>,
     /// Its leave to use the shared Claude key, which ends with it.
     _run: Option<SharedRun>,
+    /// And to go to GitHub.
+    _github: Option<ServiceRun>,
     /// It closed because this process is stopping.
     lost: bool,
 }
@@ -298,6 +301,9 @@ struct Session {
     limit_said: Option<String>,
     /// The running process's leave to use the shared Claude key.
     run: Option<SharedRun>,
+    /// And to go to GitHub.
+    github: Option<ServiceRun>,
+
     /// The engines that were said to spend without being counted.
     not_counted_said: HashSet<String>,
     /// A turn has finished in this conversation, so the engine has it.
@@ -402,6 +408,7 @@ pub(super) async fn open(
         try_again: None,
         limit_said: None,
         run: None,
+        github: None,
         not_counted_said: HashSet::new(),
         established: false,
         engines: Engines::default(),
@@ -835,6 +842,7 @@ impl Session {
             attachments_dir: self.files.readable_dir(),
             max_budget_usd: self.budget,
             gateway: self.run.as_ref().map(SharedRun::gateway),
+            github: self.github.as_ref().and_then(ServiceRun::pass),
         };
         let sink = EventSink {
             generation: self.generation,
@@ -869,6 +877,7 @@ impl Session {
             self.record_pid(None).await;
         }
         self.run = None;
+        self.github = None;
         self.idle_since = None;
         self.shared.slots.release(&self.row.id);
     }
@@ -955,13 +964,14 @@ impl Session {
         let id = uuid::Uuid::new_v4().to_string();
         let agent = self.agent().await;
         let allowance = self.allow(&id, agent.clone()).await?;
-        let renewed = self.renew_pass(agent.as_ref()).await?;
+        let mut renewed = self.renew_pass(agent.as_ref()).await?;
+        renewed |= self.renew_github(agent.as_ref()).await;
         // It can't be told a new amount, or given a new pass, while it runs.
         let refill = self.engine.is_some() && (renewed || self.needs_refill(allowance.as_ref()));
         if self.engine.is_none() || refill || !self.shared.slots.busy(&self.row.id) {
             // Its place was given away: that process must be gone before
             // another one resumes the same conversation.
-            let run = self.run.take();
+            let (run, github) = (self.run.take(), self.github.take());
             self.stop_engine(false).await;
             self.shared.slots.acquire(
                 &self.row.id,
@@ -969,6 +979,7 @@ impl Session {
                 self.me.clone(),
             )?;
             self.run = run;
+            self.github = github;
         }
         self.accepted.insert(prompt.client_id.clone());
         if self.row.title.is_none() {
@@ -1307,6 +1318,20 @@ impl Session {
         Ok(true)
     }
 
+    /// The same for GitHub, which is never a reason not to go on. `true`: it
+    /// can only go there after it was started again.
+    async fn renew_github(&mut self, agent: Option<&Agent>) -> bool {
+        if let Some(run) = self.github.as_mut().filter(|r| r.is_for(agent)) {
+            return run.renew().await;
+        }
+        self.github = self.new_github(agent.cloned()).await;
+        self.github.as_ref().is_some_and(|r| r.pass().is_some())
+    }
+
+    async fn new_github(&self, agent: Option<Agent>) -> Option<ServiceRun> {
+        ServiceRun::begin(self.shared.spending.as_ref(), &self.row.id, agent).await
+    }
+
     async fn new_run(&self, agent: Option<Agent>) -> Result<SharedRun, HostError> {
         SharedRun::begin(self.shared.spending.as_ref(), &self.row.id, agent)
             .await
@@ -1567,6 +1592,7 @@ impl Session {
             look: Some(Instant::now() + LOOK_AGAIN),
             ended_by: None,
             _run: None,
+            _github: None,
             lost: false,
         });
     }
@@ -1618,11 +1644,13 @@ impl Session {
             ));
         }
         self.alone().await?;
+        let agent = self.agent().await;
         let run = if self.is_shared() {
-            Some(self.new_run(self.agent().await).await?)
+            Some(self.new_run(agent.clone()).await?)
         } else {
             None
         };
+        let github = self.new_github(agent).await;
         self.park().await;
 
         let id = uuid::Uuid::new_v4().to_string();
@@ -1631,8 +1659,9 @@ impl Session {
             ai_account::now_uses(&id, account);
         }
         let gateway = run.as_ref().map(SharedRun::gateway);
+        let passes = (gateway, github.as_ref().and_then(ServiceRun::pass));
         let opened = self
-            .hand_over(&*terminals, &id, &external_id, (rows, cols), gateway)
+            .hand_over(&*terminals, &id, &external_id, (rows, cols), passes)
             .await;
         let (info, pid) = match opened {
             Ok(opened) => (
@@ -1659,6 +1688,7 @@ impl Session {
             look: None,
             ended_by: None,
             _run: run,
+            _github: github,
             lost: false,
         });
         if let Some(pty_id) = info.pty_id.clone() {
@@ -1687,7 +1717,7 @@ impl Session {
         id: &str,
         external_id: &str,
         (rows, cols): (u16, u16),
-        gateway: Option<ai_account::Gateway>,
+        (gateway, github): (Option<ai_account::Gateway>, Option<GithubPass>),
     ) -> Result<super::terminal::Opened, String> {
         let settings = if self.driver.reports_to_ikenga() {
             terminals.claude_settings(id).await
@@ -1721,6 +1751,7 @@ impl Session {
             rows,
             cols,
             gateway,
+            github,
         };
         terminals.open(spec).await
     }
@@ -2148,6 +2179,7 @@ impl Session {
     async fn exited(&mut self, cause: Option<String>) {
         self.engine = None;
         self.run = None;
+        self.github = None;
         self.record_pid(None).await;
         self.idle_since = None;
         self.shared.slots.release(&self.row.id);

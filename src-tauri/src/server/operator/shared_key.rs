@@ -1,6 +1,7 @@
-//! Where the shared Claude key is kept (`access::ai_key`): a secret store of
-//! the server's own, `operator/shared-ai/secrets/`, sealed the way each
-//! person's is under `principals/`, and readable by root alone.
+//! Where the shared Claude key and GitHub's are kept (`access::ai_key`,
+//! `access::services`): a secret store of the server's own,
+//! `operator/shared-ai/secrets/`, sealed the way each person's is under
+//! `principals/`, and readable by root alone.
 
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
@@ -20,7 +21,14 @@ pub const DIR: &str = "shared-ai";
 /// Stands where a store has its person's id.
 pub const STORE_ID: &str = "shared-ai-key";
 
+/// The same store for each of the two, which sees only what is its own.
 pub struct SharedKeyVault {
+    inner: Arc<Inner>,
+    /// What the names of its keys begin with.
+    prefix: &'static str,
+}
+
+struct Inner {
     root: OperatorRoot,
     owner: KekOwner,
     pool: SqlitePool,
@@ -30,13 +38,31 @@ pub struct SharedKeyVault {
 impl SharedKeyVault {
     pub fn new(root: OperatorRoot, owner: KekOwner, pool: SqlitePool) -> Self {
         Self {
-            root,
-            owner,
-            pool,
-            open: Mutex::default(),
+            inner: Arc::new(Inner {
+                root,
+                owner,
+                pool,
+                open: Mutex::default(),
+            }),
+            prefix: "key-",
         }
     }
 
+    /// The same store, for `access::services`.
+    pub fn for_services(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            prefix: "github-",
+        }
+    }
+
+    fn own<'a>(&self, id: &'a str) -> anyhow::Result<&'a str> {
+        anyhow::ensure!(id.starts_with(self.prefix), "not a key of this kind");
+        Ok(id)
+    }
+}
+
+impl Inner {
     fn dir(&self) -> PathBuf {
         self.root.operator_dir().join(DIR)
     }
@@ -69,16 +95,16 @@ impl SharedKeyVault {
 impl Vault for SharedKeyVault {
     fn put<'a>(&'a self, id: &'a str, key: &'a Key) -> BoxFuture<'a, anyhow::Result<()>> {
         Box::pin(async move {
-            let store = self.store(true).await?;
+            let store = self.inner.store(true).await?;
             let store = store.ok_or_else(|| anyhow::anyhow!("no store"))?;
-            Ok(store.set(id, key.expose())?)
+            Ok(store.set(self.own(id)?, key.expose())?)
         })
     }
 
     fn get<'a>(&'a self, id: &'a str) -> BoxFuture<'a, anyhow::Result<Option<String>>> {
         Box::pin(async move {
-            match self.store(false).await? {
-                Some(store) => Ok(store.get(id)?),
+            match self.inner.store(false).await? {
+                Some(store) => Ok(store.get(self.own(id)?)?),
                 None => Ok(None),
             }
         })
@@ -86,11 +112,11 @@ impl Vault for SharedKeyVault {
 
     fn keep_only<'a>(&'a self, id: Option<&'a str>) -> BoxFuture<'a, anyhow::Result<()>> {
         Box::pin(async move {
-            let Some(store) = self.store(false).await? else {
+            let Some(store) = self.inner.store(false).await? else {
                 return Ok(());
             };
             for meta in store.list_meta()? {
-                if Some(meta.name.as_str()) != id {
+                if meta.name.starts_with(self.prefix) && Some(meta.name.as_str()) != id {
                     store.delete(&meta.name)?;
                 }
             }

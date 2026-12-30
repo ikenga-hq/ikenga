@@ -10,11 +10,11 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { cn } from '@/components/ui/utils';
-import { useNotificationsLiveSync } from '@/lib/queries/notifications';
+import { hasOwnAnswer } from '@/lib/own-answer';
 import { usePaneStore } from '@/lib/panes/pane-store';
-import { spendAskOf } from '@/lib/spending';
-import { conversationsEnabled, notificationSessionId } from '@/shell/conversations/store';
+import { useNotificationsLiveSync } from '@/lib/queries/notifications';
 import type { NotificationKind, NotificationRow, NotificationsChangedEvent } from '@/lib/tauri-cmd';
+import { conversationsEnabled, notificationSessionId } from '@/shell/conversations/store';
 
 export type FloatingToastChipVariant = 'progress' | 'error' | 'notice' | 'info';
 export type FloatingToastChipAnchor = 'viewport-top' | 'viewport-bottom-right' | 'pane-corner';
@@ -206,11 +206,11 @@ const NOTIFICATION_TOAST_ICON: Record<NotificationKind, React.ReactNode> = {
 /** Only a new occurrence toasts: `created`, or `coalesced` (a repeat folded
  *  into an unread row). `updated` — copy changed within an open episode
  *  (D-20) — refreshes lists silently; muted kinds never toast, except a
- *  request to spend more, which is listed whatever is muted. */
+ *  request that something waits on, which is listed whatever is muted. */
 export function isToastWorthy(event: NotificationsChangedEvent): boolean {
 	if (event.reason !== 'created' && event.reason !== 'coalesced') return false;
 	if (event.notification === null) return false;
-	return !event.muted || spendAskOf(event.notification) !== null;
+	return !event.muted || hasOwnAnswer(event.notification);
 }
 
 /** Whether it is about the conversation the person is looking at, which says
@@ -264,7 +264,7 @@ export function NotificationToastBridge() {
 			onDismiss={() => dismiss(shown.key)}
 			ttlMs={NOTIFICATION_TOAST_TTL_MS}
 			// A request is announced once, by the Needs you button.
-			silent={shown.row.kind === 'permission' || spendAskOf(shown.row) !== null}
+			silent={shown.row.kind === 'permission' || hasOwnAnswer(shown.row)}
 		/>
 	);
 }

@@ -42,13 +42,15 @@ export const queryKeys = {
 	// `notifications://changed` event invalidates `all`.
 	notifications: {
 		all: ['notifications'] as const,
-		list: (filter: {
-			unreadOnly?: boolean;
-			kinds?: readonly string[];
-			limit?: number;
-			includeMuted?: boolean;
-			needsYou?: boolean;
-		} = {}) =>
+		list: (
+			filter: {
+				unreadOnly?: boolean;
+				kinds?: readonly string[];
+				limit?: number;
+				includeMuted?: boolean;
+				needsYou?: boolean;
+			} = {}
+		) =>
 			[
 				'notifications',
 				'list',
@@ -66,6 +68,8 @@ export const queryKeys = {
 		month: (month: string | null) => ['spending', month ?? 'current'] as const,
 	},
 	aiAccounts: ['ai-accounts'] as const,
+	services: ['services'] as const,
+	serviceRequest: (id: string) => ['services', 'request', id] as const,
 	secrets: {
 		all: ['secrets'] as const,
 		vaultStatus: () => ['secrets', 'vault-status'] as const,

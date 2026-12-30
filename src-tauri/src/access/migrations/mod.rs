@@ -107,6 +107,12 @@ pub const STEPS: &[Step] = &[
         name: "0010_handovers",
         body: Body::Sql(include_str!("0010_handovers.sql")),
     },
+    // GitHub's key, who may use it and what waits (`access::services`).
+    Step {
+        version: 11,
+        name: "0011_services",
+        body: Body::Sql(include_str!("0011_services.sql")),
+    },
 ];
 
 /// Every store has these in order. The ones after may arrive in any order:
@@ -496,8 +502,10 @@ mod tests {
     /// `0008_agent_lists` and what came after it, as a store from before them.
     const UNDO_LISTS: &str = "DROP TABLE agent_lists; DROP TABLE key_lists; \
          DROP TABLE leaving_items; DROP TABLE leaving; DROP TABLE leaving_places; \
-         DROP TABLE handovers; \
-         DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version IN (8, 9, 10)";
+         DROP TABLE handovers; DROP TABLE service_asks; DROP TABLE service_always; \
+         DROP TABLE service_grant_repos; DROP TABLE service_grants; DROP TABLE service_days; \
+         DROP TABLE services; \
+         DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version IN (8, 9, 10, 11)";
 
     /// `0006_ended_access`, as a store from before it was.
     const UNDO_ENDED: &str = "DROP TABLE ended_access; \

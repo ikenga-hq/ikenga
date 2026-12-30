@@ -21,7 +21,7 @@ use super::{rpc_seats, rpc_sessions};
 use crate::pty::SpawnOpts;
 use crate::server::shared::{
     ai_account::{self, Account, SharedRun},
-    spending,
+    service_access, spending,
 };
 
 /// Resolve a caller-supplied path against the user's FS allowlist — the same
@@ -193,6 +193,14 @@ pub async fn rpc_handler(
         })
 }
 
+/// The work of one command, made on the heap. A debug build gives each arm of
+/// `serve` room for its own on the stack, whether it runs or not, and all of
+/// them together fill the 2 MB that a thread has on Windows.
+#[inline(never)]
+fn boxed<F: std::future::Future>(work: impl FnOnce() -> F) -> std::pin::Pin<Box<F>> {
+    Box::pin(work())
+}
+
 async fn serve(
     state: Arc<AppState>,
     access: Option<Extension<Arc<crate::access::DaemonAccess>>>,
@@ -303,6 +311,10 @@ async fn serve(
                     ))
                 }
             };
+            let github = {
+                let (here, db) = (spending::here(), state.pa_db.as_deref());
+                service_access::for_terminal(here.as_ref(), db, terminal_id.as_deref(), &cmd).await
+            };
             // Resuming by hand a conversation that is open here: never both.
             if let Some(sessions) = state.chi.sessions.get() {
                 if let Err(e) = sessions.let_go_for(&cmd).await {
@@ -340,16 +352,17 @@ async fn serve(
                     rows,
                     cols,
                     gateway: run.as_ref().map(|r| r.gateway()),
+                    github: github.as_ref().and_then(|g| g.pass()),
                 })
                 .await
             {
                 Ok(pty_id) => {
-                    if let Some(run) = run {
-                        // As does its leave to use the shared key.
+                    if run.is_some() || github.is_some() {
+                        // As does its leave to use the shared key, or GitHub.
                         let (pty, id) = (state.pty_manager.clone(), pty_id.clone());
                         tokio::spawn(async move {
                             pty.wait_for_exit(&id).await;
-                            drop(run);
+                            drop((run, github));
                         });
                     }
                     if let Some(grant) = grant {
@@ -785,22 +798,24 @@ async fn serve(
         "supabase_config_get" => rpc_local::supabase_config_get(&state),
         "supabase_config_set" => rpc_local::supabase_config_set(&state, &payload.args),
         "supabase_config_clear" => rpc_local::supabase_config_clear(&state),
-        "settings_get" => rpc_local::settings_get(&state, &payload.args).await,
-        "settings_set" => rpc_local::settings_set(&state, &payload.args).await,
-        "settings_get_all" => rpc_local::settings_get_all(&state).await,
-        "settings_clear_all" => rpc_local::settings_clear_all(&state).await,
-        "settings_read_file" => rpc_local::settings_read_file(&state, &payload.args).await,
+        "settings_get" => boxed(|| rpc_local::settings_get(&state, &payload.args)).await,
+        "settings_set" => boxed(|| rpc_local::settings_set(&state, &payload.args)).await,
+        "settings_get_all" => boxed(|| rpc_local::settings_get_all(&state)).await,
+        "settings_clear_all" => boxed(|| rpc_local::settings_clear_all(&state)).await,
+        "settings_read_file" => {
+            boxed(|| rpc_local::settings_read_file(&state, &payload.args)).await
+        }
         "settings_write_field" => {
-            rpc_local::settings_write_field(&state, ctx.as_ref(), &payload.args).await
+            boxed(|| rpc_local::settings_write_field(&state, ctx.as_ref(), &payload.args)).await
         }
         "data_health_scan" => rpc_local::data_health_scan(&state).await,
         "data_health_db_size" => rpc_local::data_health_db_size(&state),
         "backup_list" => rpc_local::backup_list(&state),
         "backup_delete" => rpc_local::backup_delete(&state, &payload.args),
-        "backup_export" => rpc_backup::backup_export(&state, &payload.args).await,
-        "backup_import" => rpc_backup::backup_import(&state, &payload.args).await,
-        "db_export_ndjson" => rpc_backup::db_export_ndjson(&state, &payload.args).await,
-        "db_import_ndjson" => rpc_backup::db_import_ndjson(&state, &payload.args).await,
+        "backup_export" => boxed(|| rpc_backup::backup_export(&state, &payload.args)).await,
+        "backup_import" => boxed(|| rpc_backup::backup_import(&state, &payload.args)).await,
+        "db_export_ndjson" => boxed(|| rpc_backup::db_export_ndjson(&state, &payload.args)).await,
+        "db_import_ndjson" => boxed(|| rpc_backup::db_import_ndjson(&state, &payload.args)).await,
         "pkg_settings_get" => rpc_local::pkg_settings_get(&state, &payload.args).await,
 
         // --- Chi runs, agent-ops files, identity (WP-19 slice 3, WP-P10) ---
@@ -814,34 +829,46 @@ async fn serve(
         // and chi-cache. The agent-ops arms resolve the router's home
         // (single-user seam, G-PRINCIPAL / WP-20); `agent_ops_run_now` is
         // served below with the executor-routed arms.
-        "chi_run" => rpc_local::chi_run(&state, &payload.args).await,
-        "chi_resume" => rpc_local::chi_resume(&state, &payload.args).await,
-        "chi_cancel" => rpc_local::chi_cancel(&state, &payload.args).await,
-        "chi_status" => rpc_local::chi_status(&state, &payload.args).await,
-        "chi_list" => rpc_local::chi_list(&state, &payload.args).await,
+        "chi_run" => boxed(|| rpc_local::chi_run(&state, &payload.args)).await,
+        "chi_resume" => boxed(|| rpc_local::chi_resume(&state, &payload.args)).await,
+        "chi_cancel" => boxed(|| rpc_local::chi_cancel(&state, &payload.args)).await,
+        "chi_status" => boxed(|| rpc_local::chi_status(&state, &payload.args)).await,
+        "chi_list" => boxed(|| rpc_local::chi_list(&state, &payload.args)).await,
         // --- Conversations (docs/chat/spec.md §6.5) ---
-        "session_create" => rpc_sessions::create(&state, ctx.as_ref(), &payload.args).await,
-        "session_models" => rpc_sessions::models(&state, &payload.args).await,
-        "session_get" => rpc_sessions::get(&state, ctx.as_ref(), &payload.args).await,
-        "session_list" => rpc_sessions::list(&state, &payload.args).await,
-        "session_rename" => rpc_sessions::rename(&state, &payload.args).await,
-        "session_archive" => rpc_sessions::archive(&state, &payload.args).await,
-        "session_delete" => rpc_sessions::delete(&state, &payload.args).await,
-        "session_search" => rpc_sessions::search(&state, ctx.as_ref(), &payload.args).await,
+        "session_create" => {
+            boxed(|| rpc_sessions::create(&state, ctx.as_ref(), &payload.args)).await
+        }
+        "session_models" => boxed(|| rpc_sessions::models(&state, &payload.args)).await,
+        "session_get" => boxed(|| rpc_sessions::get(&state, ctx.as_ref(), &payload.args)).await,
+        "session_list" => boxed(|| rpc_sessions::list(&state, &payload.args)).await,
+        "session_rename" => boxed(|| rpc_sessions::rename(&state, &payload.args)).await,
+        "session_archive" => boxed(|| rpc_sessions::archive(&state, &payload.args)).await,
+        "session_delete" => boxed(|| rpc_sessions::delete(&state, &payload.args)).await,
+        "session_search" => {
+            boxed(|| rpc_sessions::search(&state, ctx.as_ref(), &payload.args)).await
+        }
         "session_open_terminal" => {
-            rpc_sessions::open_terminal(&state, ctx.as_ref(), &payload.args).await
+            boxed(|| rpc_sessions::open_terminal(&state, ctx.as_ref(), &payload.args)).await
         }
         "session_take_back" => {
-            rpc_sessions::take_back(&state, ctx.as_ref(), &payload.args).await
+            boxed(|| rpc_sessions::take_back(&state, ctx.as_ref(), &payload.args)).await
         }
-        "session_continue" => rpc_sessions::continue_here(&state, &payload.args).await,
-        "conversation_replay_page" => rpc_sessions::replay_page(&state, &payload.args).await,
+        "session_continue" => boxed(|| rpc_sessions::continue_here(&state, &payload.args)).await,
+        "conversation_replay_page" => {
+            boxed(|| rpc_sessions::replay_page(&state, &payload.args)).await
+        }
         "conversation_replay_after" => {
-            rpc_sessions::replay_after(&state, &payload.args).await
+            boxed(|| rpc_sessions::replay_after(&state, &payload.args)).await
         }
-        "conversation_replay_step" => rpc_sessions::replay_step(&state, &payload.args).await,
-        "conversation_replay_search" => rpc_sessions::replay_search(&state, &payload.args).await,
-        "session_events" => rpc_sessions::events(&state, ctx.as_ref(), &payload.args).await,
+        "conversation_replay_step" => {
+            boxed(|| rpc_sessions::replay_step(&state, &payload.args)).await
+        }
+        "conversation_replay_search" => {
+            boxed(|| rpc_sessions::replay_search(&state, &payload.args)).await
+        }
+        "session_events" => {
+            boxed(|| rpc_sessions::events(&state, ctx.as_ref(), &payload.args)).await
+        }
         "agent_ops_list_jobs" => rpc_local::agent_ops_list_jobs(&state).await,
         "agent_ops_tail_run" => rpc_local::agent_ops_tail_run(&state, &payload.args).await,
         "agent_ops_upsert_job" => rpc_local::agent_ops_upsert_job(&state, &payload.args).await,
@@ -861,20 +888,24 @@ async fn serve(
         // `notifications_record_update` (its sweep needs the shell version +
         // pkg kernel). `pin_screenshot_write` joined in slice 8, and
         // `comment_route` with the executor-routed arms (both below).
-        "notifications_list" => rpc_shell::notifications_list(&state, &payload.args).await,
-        "notifications_unread_count" => rpc_shell::notifications_unread_count(&state).await,
+        "notifications_list" => {
+            boxed(|| rpc_shell::notifications_list(&state, &payload.args)).await
+        }
+        "notifications_unread_count" => {
+            boxed(|| rpc_shell::notifications_unread_count(&state)).await
+        }
         "notifications_mark_read" => {
-            rpc_shell::notifications_mark_read(&state, &payload.args).await
+            boxed(|| rpc_shell::notifications_mark_read(&state, &payload.args)).await
         }
         "notifications_mark_all_read" => {
-            rpc_shell::notifications_mark_all_read(&state, &payload.args).await
+            boxed(|| rpc_shell::notifications_mark_all_read(&state, &payload.args)).await
         }
-        "notifications_mute_state" => rpc_shell::notifications_mute_state(&state).await,
+        "notifications_mute_state" => boxed(|| rpc_shell::notifications_mute_state(&state)).await,
         "notifications_mute_kind" => {
-            rpc_shell::notifications_mute_kind(&state, &payload.args).await
+            boxed(|| rpc_shell::notifications_mute_kind(&state, &payload.args)).await
         }
         "notifications_unmute_kind" => {
-            rpc_shell::notifications_unmute_kind(&state, &payload.args).await
+            boxed(|| rpc_shell::notifications_unmute_kind(&state, &payload.args)).await
         }
         "project_list" => rpc_shell::project_list(&state, &payload.args).await,
         "project_get_active" => rpc_shell::project_get_active(&state).await,
@@ -1111,41 +1142,55 @@ async fn serve(
         "git_status" => rpc_files::git_status(&state, &payload.args).await,
         // Changes tab (`server::rpc_changes`). The four `commit` arms are
         // owner-class: they run the project's hooks.
-        "changes_view" => rpc_changes::view(&state, &payload.args).await,
-        "changes_file" => rpc_changes::file(&state, &payload.args).await,
-        "changes_commits_since" => rpc_changes::commits_since(&state, &payload.args).await,
-        "changes_show_commit" => rpc_changes::show_commit(&state, &payload.args).await,
-        "changes_history" => rpc_changes::history(&state, &payload.args).await,
-        "changes_version" => rpc_changes::version(&state, &payload.args).await,
-        "changes_copies" => rpc_changes::list_copies(&state, &payload.args).await,
-        "changes_stage" => rpc_changes::stage(&state, ctx.as_ref(), &payload.args).await,
-        "changes_revert" => rpc_changes::revert(&state, ctx.as_ref(), &payload.args).await,
-        "changes_restore" => rpc_changes::restore(&state, ctx.as_ref(), &payload.args).await,
+        "changes_view" => boxed(|| rpc_changes::view(&state, &payload.args)).await,
+        "changes_file" => boxed(|| rpc_changes::file(&state, &payload.args)).await,
+        "changes_commits_since" => {
+            boxed(|| rpc_changes::commits_since(&state, &payload.args)).await
+        }
+        "changes_show_commit" => boxed(|| rpc_changes::show_commit(&state, &payload.args)).await,
+        "changes_history" => boxed(|| rpc_changes::history(&state, &payload.args)).await,
+        "changes_version" => boxed(|| rpc_changes::version(&state, &payload.args)).await,
+        "changes_copies" => boxed(|| rpc_changes::list_copies(&state, &payload.args)).await,
+        "changes_stage" => boxed(|| rpc_changes::stage(&state, ctx.as_ref(), &payload.args)).await,
+        "changes_revert" => {
+            boxed(|| rpc_changes::revert(&state, ctx.as_ref(), &payload.args)).await
+        }
+        "changes_restore" => {
+            boxed(|| rpc_changes::restore(&state, ctx.as_ref(), &payload.args)).await
+        }
         "changes_leave_interrupted" => {
-            rpc_changes::leave_interrupted(&state, &payload.args).await
+            boxed(|| rpc_changes::leave_interrupted(&state, &payload.args)).await
         }
         "changes_restore_version" => {
-            rpc_changes::restore_version(&state, ctx.as_ref(), &payload.args).await
+            boxed(|| rpc_changes::restore_version(&state, ctx.as_ref(), &payload.args)).await
         }
-        "changes_copy_version" => rpc_changes::copy_version(&state, &payload.args).await,
-        "changes_start_tracking" => rpc_changes::start_tracking(&state, &payload.args).await,
+        "changes_copy_version" => boxed(|| rpc_changes::copy_version(&state, &payload.args)).await,
+        "changes_start_tracking" => {
+            boxed(|| rpc_changes::start_tracking(&state, &payload.args)).await
+        }
         "changes_commit" => {
-            rpc_changes::commit(&state, ctx.as_ref(), &payload.args).await
+            boxed(|| rpc_changes::commit(&state, ctx.as_ref(), &payload.args)).await
         }
-        "changes_commit_progress" => rpc_changes::commit_progress(&state, &payload.args).await,
+        "changes_commit_progress" => {
+            boxed(|| rpc_changes::commit_progress(&state, &payload.args)).await
+        }
         "changes_commit_stop" => {
-            rpc_changes::commit_stop(&state, ctx.as_ref(), &payload.args).await
+            boxed(|| rpc_changes::commit_stop(&state, ctx.as_ref(), &payload.args)).await
         }
-        "changes_last_by" => rpc_changes::last_by(&state, &payload.args).await,
-        "page_copy_keep" => rpc_changes::page_copy_keep(&state, &payload.args).await,
-        "page_copy_put_back" => rpc_changes::page_copy_put_back(&state, &payload.args).await,
-        "changes_delete_copies" => rpc_changes::delete_copies(&state, &payload.args).await,
-        "changes_copies_everywhere" => rpc_changes::copies_everywhere(&state).await,
+        "changes_last_by" => boxed(|| rpc_changes::last_by(&state, &payload.args)).await,
+        "page_copy_keep" => boxed(|| rpc_changes::page_copy_keep(&state, &payload.args)).await,
+        "page_copy_put_back" => {
+            boxed(|| rpc_changes::page_copy_put_back(&state, &payload.args)).await
+        }
+        "changes_delete_copies" => {
+            boxed(|| rpc_changes::delete_copies(&state, &payload.args)).await
+        }
+        "changes_copies_everywhere" => boxed(|| rpc_changes::copies_everywhere(&state)).await,
         "changes_delete_left_copies" => {
-            rpc_changes::delete_left_copies(&state, &payload.args).await
+            boxed(|| rpc_changes::delete_left_copies(&state, &payload.args)).await
         }
         "changes_undo_commit" => {
-            rpc_changes::undo_commit(&state, ctx.as_ref(), &payload.args).await
+            boxed(|| rpc_changes::undo_commit(&state, ctx.as_ref(), &payload.args)).await
         }
 
         // --- Pin screenshots, agent-config scaffold, pkg manifest / workspace
@@ -1172,19 +1217,19 @@ async fn serve(
         // ikenga.db; resume / fill / the §4.5 queue start their runs through
         // `chi_exec` like `chi_run`. Bodies and the daemon's world in
         // `server/rpc_seats.rs`.
-        "seats_list" => rpc_seats::seats_list(&state, &payload.args).await,
-        "seats_get" => rpc_seats::seats_get(&state, &payload.args).await,
-        "seats_engines" => rpc_seats::seats_engines(&state).await,
-        "seats_resolve" => rpc_seats::seats_resolve(&state, &payload.args).await,
-        "seats_create" => rpc_seats::seats_create(&state, &payload.args).await,
-        "seats_move" => rpc_seats::seats_move(&state, &payload.args).await,
-        "seats_resume" => rpc_seats::seats_resume(&state, &payload.args).await,
-        "seats_fill" => rpc_seats::seats_fill(&state, &payload.args).await,
-        "seats_queue" => rpc_seats::seats_queue(&state, &payload.args).await,
-        "seats_clear" => rpc_seats::seats_clear(&state, &payload.args).await,
-        "seats_rename" => rpc_seats::seats_rename(&state, &payload.args).await,
-        "seats_remove" => rpc_seats::seats_remove(&state, &payload.args).await,
-        "seats_release" => rpc_seats::seats_release(&state, &payload.args).await,
+        "seats_list" => boxed(|| rpc_seats::seats_list(&state, &payload.args)).await,
+        "seats_get" => boxed(|| rpc_seats::seats_get(&state, &payload.args)).await,
+        "seats_engines" => boxed(|| rpc_seats::seats_engines(&state)).await,
+        "seats_resolve" => boxed(|| rpc_seats::seats_resolve(&state, &payload.args)).await,
+        "seats_create" => boxed(|| rpc_seats::seats_create(&state, &payload.args)).await,
+        "seats_move" => boxed(|| rpc_seats::seats_move(&state, &payload.args)).await,
+        "seats_resume" => boxed(|| rpc_seats::seats_resume(&state, &payload.args)).await,
+        "seats_fill" => boxed(|| rpc_seats::seats_fill(&state, &payload.args)).await,
+        "seats_queue" => boxed(|| rpc_seats::seats_queue(&state, &payload.args)).await,
+        "seats_clear" => boxed(|| rpc_seats::seats_clear(&state, &payload.args)).await,
+        "seats_rename" => boxed(|| rpc_seats::seats_rename(&state, &payload.args)).await,
+        "seats_remove" => boxed(|| rpc_seats::seats_remove(&state, &payload.args)).await,
+        "seats_release" => boxed(|| rpc_seats::seats_release(&state, &payload.args)).await,
         "app_lock_status" => rpc_app_lock::app_lock_status(&state),
         "app_lock_touch" => rpc_app_lock::app_lock_touch(&state),
         "app_lock_lock" => rpc_app_lock::app_lock_lock(&state),
@@ -1210,7 +1255,7 @@ async fn serve(
         // stay in `desktop_only.toml`: the daemon has no kernel to run them.
         "pkg_sidecar_call" => rpc_exec::pkg_sidecar_call(&state, ctx.as_ref(), &payload.args).await,
         "action_exec" => rpc_exec::action_exec(&state, &payload.args).await,
-        "comment_route" => rpc_exec::comment_route(&state, &payload.args).await,
+        "comment_route" => boxed(|| rpc_exec::comment_route(&state, &payload.args)).await,
         "agent_ops_run_now" => rpc_exec::agent_ops_run_now(&state, &payload.args).await,
         "pkg_settings_set" => rpc_exec::pkg_settings_set(&state, &payload.args).await,
         "pkg_mcp_call" => rpc_exec::pkg_mcp_call(&state, ctx.as_ref(), &payload.args).await,
@@ -1302,6 +1347,16 @@ async fn serve(
         | "ai_key_change"
         | "ai_key_stop"
         | "ai_account_default"
+        | "services"
+        | "service_key_test"
+        | "service_connect"
+        | "service_disconnect"
+        | "service_repos"
+        | "service_give"
+        | "service_end"
+        | "service_ask"
+        | "service_request"
+        | "service_answer"
         | "permission_relay_put"
         | "permission_relay_take"
         | "permission_relay_resolve"

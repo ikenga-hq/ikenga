@@ -25,6 +25,8 @@ const cmd = vi.hoisted(() => ({
 	projectList: vi.fn(async (): Promise<unknown[]> => []),
 	projectArtifactsWalk: vi.fn(async (): Promise<unknown[]> => []),
 	spendingAnswer: vi.fn(async () => {}),
+	serviceRequest: vi.fn(),
+	serviceAnswer: vi.fn(async () => null),
 }));
 const access = vi.hoisted(() => ({ accessStatus: vi.fn(), permissionDecide: vi.fn() }));
 vi.mock('@/lib/tauri-cmd', async (importOriginal) => ({
@@ -196,6 +198,43 @@ describe('the phone with conversations on', () => {
 		render(<RemoteClient />);
 		expect(await screen.findByText('Waiting for the owner to answer.')).toBeTruthy();
 		expect(screen.queryByRole('button', { name: /Allow|Keep it/ })).toBeNull();
+	});
+
+	it('answers a request about GitHub, after showing all of it', async () => {
+		cmd.serviceRequest.mockResolvedValue({
+			id: 'a1',
+			kind: 'use',
+			state: 'waiting',
+			agent_name: '@scout',
+			repo: 'kola-studio/kola-web',
+			method: 'DELETE',
+			path: '/repos/kola-studio/kola-web/git/refs/heads/old',
+			body: null,
+			deletes: true,
+			can_answer: true,
+			can_always: false,
+		});
+		cmd.notificationsList.mockImplementation(async ({ kinds }: { kinds: string[] }) =>
+			kinds.includes('system')
+				? [
+						{
+							...ask,
+							kind: 'system',
+							title: '@scout wants to delete the branch old',
+							body: null,
+							action: { kind: 'service.decide', requestId: 'a1', requestKind: 'use' },
+							dedupeKey: 'service:a1',
+						},
+					]
+				: []
+		);
+		render(<RemoteClient />);
+		expect(await screen.findByText('@scout wants to delete the branch old')).toBeTruthy();
+		await screen.findByText('DELETE /repos/kola-studio/kola-web/git/refs/heads/old');
+		expect(screen.getByText(/can’t be brought back/)).toBeTruthy();
+		await userEvent.click(screen.getByRole('button', { name: 'Deny' }));
+		expect(cmd.serviceAnswer).toHaveBeenCalledWith('a1', 'deny');
+		expect(access.permissionDecide).not.toHaveBeenCalled();
 	});
 
 	it('says why when this device may not answer', async () => {

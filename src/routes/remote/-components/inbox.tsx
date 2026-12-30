@@ -11,22 +11,16 @@
 
 import { useEffect, useState } from 'react';
 
-import { SpendAnswer } from '@/components/spending/answer';
+import { hasOwnAnswer, OwnAnswer } from '@/components/own-answer';
 import {
 	type AccessStatus,
 	accessRoutingGet,
 	parseAccessError,
 	permissionDecide,
 } from '@/lib/access/client';
-import { spendAskOf } from '@/lib/spending';
 import { D05_DANGER } from '@/shell/people/focus';
 
-import {
-	decideErrorCopy,
-	type InboxRow,
-	inboxCardReason,
-	needsRoutedDevice,
-} from './inbox-model';
+import { decideErrorCopy, type InboxRow, inboxCardReason, needsRoutedDevice } from './inbox-model';
 
 export function RemoteInbox({
 	rows,
@@ -117,7 +111,6 @@ export function InboxCard({
 	};
 	// D-05 `.btn` (sm, medium weight, 1px edge): primary / ghost / danger.
 	const btn = `${calm ? 'min-h-11 !text-[15px]' : 'h-[var(--btn-h-sm,26px)]'} inline-flex items-center rounded-[var(--radius-sm)] border px-3 text-[length:var(--text-micro)] font-medium whitespace-nowrap disabled:opacity-45`;
-	const spend = spendAskOf(row);
 	return (
 		<div
 			data-card={reason ? 'read-only' : 'live'}
@@ -133,15 +126,9 @@ export function InboxCard({
 			)}
 			{reason ? (
 				<p className="m-0 mt-2 text-[length:var(--text-micro)] text-[var(--fg-muted)]">{reason}</p>
-			) : spend ? (
+			) : hasOwnAnswer(row) ? (
 				<div className="mt-3">
-					<SpendAnswer
-						touch
-						requestId={spend.requestId}
-						limitUsd={spend.limitUsd}
-						about={row.title}
-						onAnswered={onDecided}
-					/>
+					<OwnAnswer touch row={row} onAnswered={onDecided} />
 				</div>
 			) : (
 				<div className="mt-3 flex flex-wrap gap-2">

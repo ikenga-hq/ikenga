@@ -8,6 +8,8 @@ import type { ComponentType, ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AccessOverview, KeyLastUse, ServerAccess } from '@/lib/access/client';
+import { queryClient } from '@/lib/query-client';
+import type { Services } from '@/lib/tauri-cmd';
 
 const h = vi.hoisted(() => ({
 	browser: false,
@@ -15,6 +17,8 @@ const h = vi.hoisted(() => ({
 	log: vi.fn(),
 	unlock: vi.fn(),
 	engines: vi.fn(async (): Promise<unknown[]> => []),
+	services: vi.fn(),
+	search: {} as { service?: string },
 }));
 
 vi.mock('@/lib/access/client', async (orig) => ({
@@ -26,6 +30,8 @@ vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	...(await orig<typeof import('@/lib/tauri-cmd')>()),
 	detectAgents: h.engines,
 	supabaseConfigGet: vi.fn(async () => null),
+	services: h.services,
+	listen: async () => () => {},
 }));
 vi.mock('@/lib/transport', async (orig) => ({
 	...(await orig<typeof import('@/lib/transport')>()),
@@ -43,6 +49,7 @@ vi.mock('@tanstack/react-router', async (orig) => ({
 		to: string;
 		search?: Record<string, string>;
 	}) => <a href={search ? `${to}?${new URLSearchParams(search)}` : to}>{children}</a>,
+	useSearch: ({ select }: { select: (s: { service?: string }) => unknown }) => select(h.search),
 }));
 
 import { Route } from './access';
@@ -99,6 +106,17 @@ function mount() {
 		</QueryClientProvider>
 	);
 }
+const NO_SERVICES: Services = {
+	available: false,
+	can_manage: false,
+	key: null,
+	me: null,
+	grants: [],
+	always: [],
+	people: [],
+	agents: [],
+	asks: [],
+};
 const grid = () => screen.findByRole('grid', { name: 'Who can use what' });
 
 beforeEach(() => {
@@ -106,6 +124,9 @@ beforeEach(() => {
 	h.overview.mockReset().mockResolvedValue(FACTS);
 	h.log.mockReset().mockResolvedValue({ rows: [entry], nextBefore: null, last: [used()] });
 	h.unlock.mockReset();
+	h.search = {};
+	queryClient.clear();
+	h.services.mockReset().mockResolvedValue(NO_SERVICES);
 	h.engines.mockReset().mockResolvedValue([
 		{ id: 'claude-code', display: 'Claude Code', authed: true, auth_hint: null },
 		{ id: 'codex', display: 'Codex', authed: false, auth_hint: 'Run it once to sign in' },
@@ -356,6 +377,51 @@ describe('on a server with accounts', () => {
 		expect(
 			await screen.findByText('Gave RESEND_API_KEY to maya’s Ikenga when it started')
 		).toBeTruthy();
+	});
+
+	it('leads to GitHub, and says who can use it', async () => {
+		h.services.mockResolvedValue({
+			...NO_SERVICES,
+			available: true,
+			can_manage: true,
+			key: { state: 'working', state_at: Date.now(), account: 'kola', last4: 'Qx7A' },
+			grants: [
+				{
+					scope: 'agent',
+					subject_id: 'm/w',
+					person_id: 'm',
+					name: '@writer',
+					given_at: Date.now(),
+					person_level: 'use',
+					week: { used: 0, asked: 0, refused: 0 },
+					last_used_at: null,
+					ended: false,
+					level: 'look',
+					repos: null,
+					ends_at: null,
+					ask_before_deleting: false,
+				},
+			],
+			asks: [
+				{ id: '1', state: 'waiting', can_answer: true },
+				{ id: '2', state: 'denied', can_answer: true },
+			],
+		});
+		const view = mount();
+		const card = await waitFor(() => {
+			const el = document.querySelector<HTMLElement>('[data-setting="access-github"]');
+			expect(el?.textContent).toContain('You, 0 other people and 1 agent can use it.');
+			return el as HTMLElement;
+		});
+		expect(card.textContent).toContain('1 waiting for you');
+		expect(within(card).getByRole('link', { name: 'Open GitHub' }).getAttribute('href')).toBe(
+			'/settings/access?service=github'
+		);
+		view.unmount();
+		h.search = { service: 'github' };
+		mount();
+		expect(await screen.findByRole('heading', { name: 'GitHub' })).toBeTruthy();
+		expect(screen.queryByRole('grid', { name: 'Who can use what' })).toBeNull();
 	});
 
 	it('tells an administrator that nobody’s own keys are here, and hints at none', async () => {

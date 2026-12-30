@@ -13,6 +13,7 @@ use super::{
 use crate::db::PaDb;
 use crate::executor::PipedOpts;
 use crate::server::shared::ai_account::{self, Account, Gateway, SharedRun};
+use crate::server::shared::service_access::{GithubPass, ServiceRun};
 use crate::server::shared::session_host::codex;
 use crate::server::shared::spending::{
     self, claude_goes_elsewhere, Agent, Allowance, Amount, Billing, Cost, Spending, LIMIT_CODE,
@@ -48,6 +49,8 @@ pub(super) struct Spent {
     account: Option<Account>,
     /// Its leave to use the shared key. The server counts what it asks for.
     shared: Option<SharedRun>,
+    /// Its leave to go to GitHub.
+    github: Option<ServiceRun>,
 }
 
 /// What starts now.
@@ -83,6 +86,7 @@ impl Spent {
             resumed: run.resumes.is_some(),
             account: None,
             shared: None,
+            github: None,
         };
         // Only Claude has a shared key. The others are asked about below.
         if run.engine == "claude-code" {
@@ -136,6 +140,13 @@ impl Spent {
 
     pub(super) fn gateway(&self) -> Option<Gateway> {
         self.shared.as_ref().map(SharedRun::gateway)
+    }
+
+    /// For what starts now, and ends with this process.
+    pub(super) async fn to_github(&mut self) -> Option<GithubPass> {
+        let (spending, agent) = (Some(&self.spending), self.agent.clone());
+        self.github = ServiceRun::begin(spending, &self.run_id, agent).await;
+        self.github.as_ref().and_then(ServiceRun::pass)
     }
 
     pub(super) fn budget(&self) -> Option<f64> {

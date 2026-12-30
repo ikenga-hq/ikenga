@@ -2997,3 +2997,44 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","total
     assert!(e.starts_with("shared_key: No Claude key is shared"), "{e}");
     assert_eq!(starts().len(), 3, "{:?}", starts());
 }
+
+/// A headless run can go to GitHub while it runs, and knows how. One that
+/// outlives this process can't, and starts all the same.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_headless_run_can_go_to_github() {
+    use crate::access::services::tests::{status, Server};
+    use crate::server::shared::spending;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let claude = root.join("claude");
+    let script = r#"#!/bin/sh
+case " $* " in *" --print "*) ;; *) exit 0 ;; esac
+cd "$(dirname "$0")"
+printf '%s %s %s\n' "$IKENGA_GITHUB_URL" "$IKENGA_GITHUB_PASS" "$*" > start
+cat > /dev/null
+while [ ! -e go ]; do sleep 0.02; done
+echo '{"type":"system","subtype":"init","session_id":"sess-1"}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+"#;
+    std::fs::write(&claude, script).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut env = stub_env(&root);
+    env.resolver = Arc::new(StubResolver(claude));
+    let server = Server::new().await;
+    let part = server.bos_part();
+    let run = spawn_run(&env, &NoInProcessEngines, opts("claude-code", "hello", None), "cli");
+    let run = spending::IN_TEST.scope(part, run).await.unwrap();
+    let start = || std::fs::read_to_string(root.join("start")).unwrap_or_default();
+    assert!(wait_for(|| async { start().ends_with('\n') }).await);
+    let start = start();
+    assert!(start.contains("--append-system-prompt GitHub is connected"), "{start}");
+    let mut words = start.split(' ');
+    let (url, pass) = (words.next().unwrap(), words.next().unwrap());
+    assert_eq!(status(url, pass, "/").await, 200);
+    std::fs::write(root.join("go"), "").unwrap();
+    assert!(wait_for(|| async { row_status(&env.db, &run.run_id).await == "done" }).await);
+    assert!(wait_for(|| async { status(url, pass, "/").await == 401 }).await);
+}

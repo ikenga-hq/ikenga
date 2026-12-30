@@ -337,6 +337,7 @@ async fn handle_pty_socket(
                     rows: 24,
                     cols: 80,
                     gateway: None,
+                    github: None,
                 })
                 .await
             {

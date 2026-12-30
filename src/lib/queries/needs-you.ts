@@ -6,14 +6,14 @@
 // count from the very rows it returns, so a badge can't say three while the
 // panel shows two. Don't filter or count notifications anywhere else.
 //
-// A request to spend more is a `system` row, a kind that can be muted. A
-// conversation is stopped until somebody answers it, so it is read on its own,
+// A request to spend more, or about GitHub, is a `system` row, a kind that can
+// be muted. Something waits until somebody answers it, so it is read on its own,
 // muted or not.
 
 import { useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
+import { hasOwnAnswer } from '@/lib/own-answer';
 import { notificationsListQueryOptions } from '@/lib/queries/notifications';
-import { spendAskOf } from '@/lib/spending';
 import {
 	type NotificationAsk,
 	type NotificationKind,
@@ -26,16 +26,16 @@ const NEEDS_YOU_LIMIT = 500;
 
 const FILTER = { needsYou: true, limit: NEEDS_YOU_LIMIT };
 
-/** Open requests to spend more, whatever is muted. */
-export async function openSpendRequests(): Promise<NotificationRow[]> {
+/** Open requests with an answer of their own, whatever is muted. */
+export async function openOwnRequests(): Promise<NotificationRow[]> {
 	const rows = await notificationsList({ ...FILTER, kinds: ['system'], includeMuted: true });
-	return rows.filter((r) => spendAskOf(r) !== null);
+	return rows.filter(hasOwnAnswer);
 }
 
 async function readNeedsYou(): Promise<NotificationRow[]> {
-	const [rows, spending] = await Promise.all([notificationsList(FILTER), openSpendRequests()]);
+	const [rows, own] = await Promise.all([notificationsList(FILTER), openOwnRequests()]);
 	const listed = new Set(rows.map((r) => r.id));
-	return [...rows, ...spending.filter((r) => !listed.has(r.id))];
+	return [...rows, ...own.filter((r) => !listed.has(r.id))];
 }
 
 export function needsYouQueryOptions() {

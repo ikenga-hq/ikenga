@@ -229,20 +229,9 @@ impl Gateway {
     /// Have the Claude that `spec` starts use this, whatever else `spec` or
     /// the person's own setup says. Last of all that is set.
     pub fn set(&self, spec: &mut SpawnSpec) {
-        debug_assert!(spec.env.clear, "what is inherited can't be taken out");
-        let mut direct = OsString::new();
-        spec.env.vars.retain(|(k, v)| {
-            let name = k.to_string_lossy();
-            if is_no_proxy(&name) {
-                direct = v.clone();
-            }
-            !decides_account(&name)
-        });
-        // The gateway is on this computer, so nothing between may see it.
-        if !direct.is_empty() {
-            direct.push(",");
-        }
-        direct.push("127.0.0.1");
+        let direct = no_proxy_with_us(spec);
+        let vars = &mut spec.env.vars;
+        vars.retain(|(k, _)| !decides_account(&k.to_string_lossy()));
         spec.env("ANTHROPIC_BASE_URL", &self.base_url);
         spec.env("ANTHROPIC_AUTH_TOKEN", &self.pass);
         // Settings files, a key helper and other clouds are left out then:
@@ -251,6 +240,32 @@ impl Gateway {
         spec.env("NO_PROXY", &direct);
         spec.env("no_proxy", &direct);
     }
+}
+
+/// Takes out what `spec` says goes past a proxy, and gives that back with this
+/// computer added: what runs here is reached directly, so nothing between may
+/// see it.
+pub(super) fn no_proxy_with_us(spec: &mut SpawnSpec) -> OsString {
+    debug_assert!(spec.env.clear, "what is inherited can't be taken out");
+    let mut direct = OsString::new();
+    spec.env.vars.retain(|(k, v)| {
+        let mine = is_no_proxy(&k.to_string_lossy());
+        if mine {
+            direct = v.clone();
+        }
+        !mine
+    });
+    let here = {
+        let all = direct.to_string_lossy();
+        all.trim() == "*" || all.split(',').any(|h| h.trim() == "127.0.0.1")
+    };
+    if !here {
+        if !direct.is_empty() {
+            direct.push(",");
+        }
+        direct.push("127.0.0.1");
+    }
+    direct
 }
 
 fn is_no_proxy(name: &str) -> bool {
@@ -438,7 +453,7 @@ pub fn now_uses(id: &str, account: Account) {
 }
 
 /// Claude's session that a command line goes on with, where it names one.
-fn goes_on(cmd: &[String]) -> Option<String> {
+pub(super) fn goes_on(cmd: &[String]) -> Option<String> {
     let args = cmd.iter().skip(1);
     let next = args.clone().skip(1).map(Some).chain([None]);
     args.zip(next)
@@ -644,6 +659,7 @@ mod tests {
                 rows: 24,
                 cols: 80,
                 gateway,
+                github: None,
             });
             pty.wait_for_exit(&id.await.unwrap()).await;
         }

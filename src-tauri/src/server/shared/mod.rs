@@ -74,6 +74,7 @@ pub mod rename_new;
 pub mod save_text;
 pub mod seat_grammar;
 pub mod seats;
+pub mod service_access;
 pub mod session_costs;
 pub mod session_host;
 pub mod settings;

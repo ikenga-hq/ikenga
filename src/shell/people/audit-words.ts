@@ -8,7 +8,9 @@
 
 import type { Cap, Tier } from '@/lib/access/caps.gen';
 import { CAP_WORDS, ROLE_NAMES, TIER_WORDS } from '@/lib/access/words';
+import { grantWords } from '@/lib/services';
 import { amount } from '@/lib/spending';
+import type { ServiceGrant } from '@/lib/tauri-cmd';
 
 import type { AuditRow } from './audit-model';
 import { removedWords } from './removed-words';
@@ -296,6 +298,52 @@ function keysRemoved(r: AuditRow): string {
 	return `Removed ${what ?? 'the keys and AI sign-ins'} of ${account(r)} from this server`;
 }
 
+const githubKey = (r: AuditRow): string | undefined => {
+	const last4 = text(r, 'last4');
+	return [text(r, 'account'), last4 && `ends in ${last4}`].filter(Boolean).join(', ') || undefined;
+};
+
+/** What somebody may do on GitHub, before or after a change. */
+function grant(r: AuditRow, key: 'before' | 'after', lead = ''): string | undefined {
+	const g = r.detail?.[key] as Partial<ServiceGrant> | null | undefined;
+	if (!g || (g.level !== 'look' && g.level !== 'ask' && g.level !== 'use')) return undefined;
+	const words = grantWords({
+		level: g.level,
+		repos: Array.isArray(g.repos) ? g.repos : null,
+		ends_at: typeof g.ends_at === 'number' ? g.ends_at : null,
+		ask_before_deleting: g.ask_before_deleting === true,
+	});
+	return `${lead}${words}${g.ask_before_deleting === true ? ', asks before deleting' : ''}`;
+}
+
+function accessChanged(r: AuditRow): Said {
+	const was = grant(r, 'before', 'Was: ');
+	const is = grant(r, 'after', 'Now: ');
+	return {
+		what: `Changed what ${r.target ?? 'someone'} can do on GitHub`,
+		about: [is, was].filter(Boolean).join('. ') || undefined,
+	};
+}
+
+function serviceAnswered(r: AuditRow): Said {
+	const who = r.target ?? 'someone';
+	const about = text(r, 'repo') ?? undefined;
+	if (text(r, 'kind') === 'access') {
+		return text(r, 'answer') === 'give'
+			? { what: `Gave ${who} the access they asked for on GitHub`, about }
+			: { what: `Didn’t give ${who} the access they asked for on GitHub`, about };
+	}
+	const action = text(r, 'action') ?? 'change something on GitHub';
+	switch (text(r, 'answer')) {
+		case 'once':
+			return { what: `Let ${who} ${action}, once`, about };
+		case 'always':
+			return { what: `Let ${who} ${action}, from then on without asking`, about };
+		default:
+			return { what: `Didn’t let ${who} ${action}`, about };
+	}
+}
+
 function agentsOff(r: AuditRow): string {
 	const n = num(r, 'agents');
 	const which =
@@ -407,6 +455,45 @@ const WORDS: Readonly<Record<string, Say>> = {
 	'ai_key.replaced': (r) => ({ what: 'Replaced the shared Claude key', about: aiKey(r) }),
 	'ai_key.changed': (r) => ({ what: 'Changed the shared Claude key', about: aiKey(r) }),
 	'ai_key.stopped': (r) => ({ what: 'Stopped sharing a Claude key', about: aiKey(r) }),
+	'service.connected': (r) => ({ what: 'Connected GitHub', about: githubKey(r) }),
+	'service.replaced': (r) => ({ what: 'Replaced the GitHub key', about: githubKey(r) }),
+	'service.disconnected': (r) => ({ what: 'Disconnected GitHub', about: githubKey(r) }),
+	'service.access_given': (r) => ({
+		what: `Gave ${r.target ?? 'someone'} access to GitHub`,
+		about: grant(r, 'after'),
+	}),
+	'service.access_changed': accessChanged,
+	'service.access_ended': (r) => {
+		const always = text(r, 'always');
+		return always
+			? {
+					what: `${r.target ?? 'Someone'} has to ask again on GitHub`,
+					about: [`To ${always}`, text(r, 'repo')].filter(Boolean).join(', in '),
+				}
+			: {
+					what: `Ended ${r.target ?? 'someone'}’s access to GitHub`,
+					about: grant(r, 'before', 'Was: '),
+				};
+	},
+	'service.used': (r) => {
+		const [who, action] = [text(r, 'agent') ?? 'A run', text(r, 'action')];
+		return {
+			what: action ? `${who} used GitHub to ${action}` : `${who} read from GitHub`,
+			about: r.target ?? undefined,
+		};
+	},
+	'service.refused': (r) => ({
+		what: `Didn’t let ${text(r, 'agent') ?? 'a run'} ${text(r, 'action') ?? 'read from GitHub'}`,
+		about: r.target ?? undefined,
+	}),
+	'service.asked': (r) => ({
+		what:
+			text(r, 'kind') === 'access'
+				? 'Asked for access to GitHub'
+				: `Asked before a change on GitHub: ${text(r, 'action') ?? 'something'}`,
+		about: r.target ?? undefined,
+	}),
+	'service.answered': serviceAnswered,
 
 	'auth.login_ok': () => 'Signed in',
 	'auth.login_fail': wrongSignIn,

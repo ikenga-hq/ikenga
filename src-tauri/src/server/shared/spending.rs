@@ -178,6 +178,17 @@ pub enum Say {
     AccountOver {
         run: String,
     },
+    /// Leave for this run to reach the services that are connected
+    /// (`server::shared::service_access`).
+    Services {
+        run: String,
+        session: String,
+        agent: Option<Agent>,
+        need: Need,
+    },
+    ServicesOver {
+        run: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -220,6 +231,12 @@ pub enum Answer {
     NoAccount {
         message: String,
     },
+    /// Where the run reaches GitHub. `None`: it isn't connected.
+    Services {
+        gateway: Option<Gateway>,
+    },
+    /// The pass this run has is still good.
+    ServicesKept,
 }
 
 /// Something to show in the person's notifications.
@@ -253,7 +270,8 @@ pub struct Outcome {
     /// not looked at.
     #[serde(default)]
     pub limited: Option<bool>,
-    /// The shared key, or who may use it, changed since the last outcome.
+    /// The shared key or GitHub's, or who may use one, changed since the last
+    /// outcome.
     #[serde(default)]
     pub accounts_changed: bool,
 }
@@ -552,6 +570,7 @@ impl Spending {
             let answer = |m: &Message| match m.say {
                 Say::Reserve { .. } => Some(Answer::Go { budget_usd: None }),
                 Say::Account { .. } => Some(Answer::OwnAccount),
+                Say::Services { .. } => Some(Answer::Services { gateway: None }),
                 _ => None,
             };
             state.out.iter().map(|m| (m.id, answer(m))).collect()

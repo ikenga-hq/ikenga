@@ -40,6 +40,7 @@ pub fn accept(principal: PrincipalId, batch: &Batch) -> Vec<PushEvent> {
                     | PushKind::Pairing
                     | PushKind::Update
                     | PushKind::Spending
+                    | PushKind::ServiceAsk
             ) {
                 return None;
             }
