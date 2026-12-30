@@ -134,6 +134,20 @@ pub(crate) fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// `--noproxy '127.0.0.1'`: straight to the receiver, whatever proxy the person's environment or
+/// `.curlrc` names. A proxy has another idea of 127.0.0.1, and one that isn't running fails every
+/// hook with code 7.
+pub(crate) fn straight_to(base_url: &str) -> String {
+    let at = base_url.split_once("//").map_or(base_url, |(_, at)| at);
+    let host = at.rsplit_once(':').map_or(at, |(host, _)| host);
+    format!("--noproxy {}", sh_quote(host.trim_matches(['[', ']'])))
+}
+
+/// What a hook command ends with. Claude Code prints a line for each hook that fails, at every tool
+/// call, and takes code 2 for a no. When Ikenga can't be reached that is neither its business nor
+/// news to it.
+pub(crate) const NEVER_FAILS: &str = "|| true";
+
 /// Build the settings document. Split out from the write so it can be
 /// asserted on directly — a test that only checked "a file exists" would have
 /// passed against the port-0 overlay that ikenga#149 removed.
@@ -147,14 +161,15 @@ pub fn build(w: &Wiring<'_>) -> serde_json::Value {
     //
     //     receiver hold (300s)  <  curl --max-time (310s)  <  hook timeout (320s)
     //
-    // If curl gives up first it exits non-zero with empty stdout, and an Allow
-    // or Deny given in the app never arrives. If Claude Code's own hook
+    // If curl gives up first there is nothing on stdout, and an Allow or Deny
+    // given in the app never arrives. If Claude Code's own hook
     // timeout fires first it kills curl, same outcome.
     // Every other hook keeps the tight 2s budget.
     let auth = match &w.auth {
         Auth::Bearer(token) => format!("-H 'Authorization: Bearer {token}'"),
         Auth::HeaderFile(path) => format!("-H {}", sh_quote(&format!("@{}", path.display()))),
     };
+    let straight = straight_to(w.base_url);
     let post_with = |path: &str, max_time: u32| {
         let suffix = w
             .terminal_id
@@ -166,12 +181,12 @@ pub fn build(w: &Wiring<'_>) -> serde_json::Value {
         // (IPv6) that a shell would glob.
         match &w.auth {
             Auth::Bearer(_) => format!(
-                "curl -s --max-time {max_time} -X POST {auth} \
--H 'Content-Type: application/json' --data-binary @- {url}"
+                "curl -s {straight} --max-time {max_time} -X POST {auth} \
+-H 'Content-Type: application/json' --data-binary @- {url} {NEVER_FAILS}"
             ),
             Auth::HeaderFile(_) => format!(
-                "curl -s --max-time {max_time} -X POST {auth} \
--H 'Content-Type: application/json' --data-binary @- {}",
+                "curl -s {straight} --max-time {max_time} -X POST {auth} \
+-H 'Content-Type: application/json' --data-binary @- {} {NEVER_FAILS}",
                 sh_quote(&url)
             ),
         }
@@ -309,6 +324,78 @@ mod tests {
             "every curl reads the header file"
         );
         assert!(s.contains("'http://127.0.0.1:9/term-hooks/event?terminal=t1'"));
+    }
+
+    #[test]
+    fn it_goes_past_a_proxy_to_the_receiver() {
+        for (url, host) in [
+            ("http://127.0.0.1:4711", "127.0.0.1"),
+            ("http://[::1]:4711", "::1"),
+            ("http://100.64.0.7:4000", "100.64.0.7"),
+        ] {
+            assert_eq!(straight_to(url), format!("--noproxy '{host}'"));
+        }
+    }
+
+    /// The commands as a shell runs them: with a proxy that isn't there, and with nobody
+    /// listening.
+    #[cfg(unix)]
+    #[test]
+    fn a_hook_arrives_or_is_quiet() {
+        use std::io::{Read, Write};
+        let curl = std::process::Command::new("curl").arg("-V").output();
+        if !curl.is_ok_and(|c| c.status.success()) {
+            assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "no curl");
+            return;
+        }
+        let receiver = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = receiver.local_addr().unwrap().port();
+        let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead = nobody.local_addr().unwrap().port();
+        drop(nobody);
+        let heard = std::thread::spawn(move || {
+            let (mut from, _) = receiver.accept().unwrap();
+            from.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            let (mut all, mut some) = (Vec::new(), [0; 4096]);
+            while !all.ends_with(b"{\"a\":1}") {
+                match from.read(&mut some).unwrap() {
+                    0 => break,
+                    n => all.extend_from_slice(&some[..n]),
+                }
+            }
+            from.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok").unwrap();
+            String::from_utf8(all).unwrap()
+        });
+        let run = |port: u16| {
+            let doc = build(&Wiring {
+                base_url: &format!("http://127.0.0.1:{port}"),
+                hook_path: "/h",
+                statusline_path: "/s",
+                auth: Auth::Bearer("tok"),
+                terminal_id: Some("t1"),
+            });
+            let command = doc["hooks"]["PreToolUse"][0]["hooks"][0]["command"].clone();
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", command.as_str().unwrap()])
+                .env("http_proxy", format!("http://127.0.0.1:{dead}"))
+                .env("ALL_PROXY", format!("http://127.0.0.1:{dead}"))
+                .env_remove("no_proxy")
+                .env_remove("NO_PROXY")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            // curl that finds nobody may be gone before it has read this.
+            let _ = child.stdin.take().unwrap().write_all(b"{\"a\":1}");
+            child.wait_with_output().unwrap()
+        };
+        let out = run(dead);
+        assert!(out.status.success(), "{out:?}");
+        assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+        let out = run(port);
+        assert_eq!((out.status.success(), &out.stdout[..]), (true, &b"ok"[..]), "{out:?}");
+        assert!(heard.join().unwrap().starts_with("POST /h?terminal=t1 "));
     }
 
     #[test]
