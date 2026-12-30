@@ -11,7 +11,7 @@
 //! the engine or another device.
 //!
 //! Client → server: `attach`, `prompt`, `unqueue`, `release_queue`, `cancel`,
-//! `answer_question`, `set_model`, `set_mode`. `access::ws` says what each
+//! `answer_question`, `set_model`, `switch_engine`, `set_mode`. `access::ws` says what each
 //! needs. Server → client: `hello`, `reset`, `event`, `state`, `queued`,
 //! `ack`, `error`. Permission asks are NOT answered here but through
 //! `permission_decide`, which checks who may.
@@ -108,6 +108,11 @@ enum ClientMessage {
     },
     SetModel {
         model: String,
+    },
+    SwitchEngine {
+        engine: String,
+        #[serde(default)]
+        model: Option<String>,
     },
     SetMode {
         mode: String,
@@ -382,6 +387,10 @@ async fn act(
             .answer_question(request_id, answers, by)
             .await
             .map(|()| json!({})),
+        ClientMessage::SwitchEngine { engine, model } => session
+            .switch_engine(&engine, model.as_deref(), by)
+            .await
+            .map(|()| json!({})),
         ClientMessage::SetModel { model } => session.set_model(&model).await.map(|()| json!({})),
         ClientMessage::SetMode { mode } => {
             around.may_set_mode().await?;
@@ -419,6 +428,8 @@ impl<W: Wire, S: Surroundings> Device<'_, W, S> {
             "session": status.session,
             "turn_started_at": status.turn_started_at,
             "controller": status.controller(),
+            // Another engine can have it since the last one.
+            "capabilities": status.capabilities,
         });
         if self.around.share().is_none() {
             message["terminal"] = json!(status.terminal);
@@ -448,7 +459,6 @@ impl<W: Wire, S: Surroundings> Device<'_, W, S> {
         hello["first_seq"] = json!(if last == 0 { 0 } else { 1 });
         hello["last_seq"] = json!(last);
         hello["after_seq"] = json!(cursor);
-        hello["capabilities"] = json!(self.session.capabilities);
         hello["can"] = permissions(self.around);
         send(&mut self.wire, close, &hello).await?;
         if from.is_some() && resumed.is_none() {
@@ -515,6 +525,13 @@ pub fn event_message(ctx: Option<&AccessCtx>, logged: Logged) -> Value {
         time,
         mut event,
     } = logged;
+    if event["type"] == "engine_changed" {
+        // What another process could resume the engine left behind with: as
+        // `SessionRow::external_id`, for no device.
+        if let Some(map) = event.as_object_mut() {
+            map.remove("kept");
+        }
+    }
     if let Some(ctx) = ctx.filter(|c| c.share.is_some()) {
         // Which of the owner's devices did something is theirs to know.
         for key in ["from", "by", "terminal_id"] {

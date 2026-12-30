@@ -740,6 +740,23 @@
 	color: var(--fg-muted);
 	cursor: not-allowed;
 }
+.cvw-menu .other svg.fold {
+	margin: 2px 0 0 auto;
+	width: 14px;
+	height: 14px;
+}
+.cvw-menu .other svg.fold.open {
+	transform: rotate(180deg);
+}
+.cvw-menu .other .cvw-mark {
+	margin-top: 3px;
+}
+.cvw-menu .models {
+	margin: 0;
+	padding: 0 0 0 22px;
+	border: 0;
+	min-width: 0;
+}
 .cvw-menu.loads {
 	height: min(420px, var(--radix-dropdown-menu-content-available-height));
 }

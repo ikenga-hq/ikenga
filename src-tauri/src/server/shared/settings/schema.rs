@@ -16,6 +16,10 @@ pub const RESOLVED_DEFAULT_FIELDS: &[&str] = &[
     "engines.agentWslDistro",
     "engines.resumeTerminals",
     "engines.claudeTerminalsAsk",
+    "engines.claudeModel",
+    "engines.claudeEffort",
+    "engines.claudeConversationMode",
+    "engines.claudeTerminalMode",
     "workspace.userName",
     "workspace.claudeBrowserMode",
     "workspace.claudeWatchEnabled",
@@ -48,9 +52,14 @@ pub const SECTION_NAMES: [&str; 9] = [
 ];
 
 /// What a project's file may not set for whoever opens it. A project can come
-/// from someone else, so what a terminal starts with is among them.
+/// from someone else, so what a terminal starts with is among them, and how
+/// Claude Code starts.
 pub const PERSONAL_ONLY_FIELDS: &[&str] = &[
     "engines.claudeTerminalsAsk",
+    "engines.claudeModel",
+    "engines.claudeEffort",
+    "engines.claudeConversationMode",
+    "engines.claudeTerminalMode",
     "engines.defaultShellId",
     "engines.customShellProfiles",
     "workspace.userName",
@@ -76,6 +85,33 @@ pub const PROJECT_ONLY_FIELDS: &[&str] = &[
     "workspace.lastAgent.kind",
     "workspace.lastAgent.customCommand",
 ];
+
+/// What Claude Code takes for `--effort`. Which of them do something is the model's affair.
+pub const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
+/// How a new conversation starts, by Claude Code's own names for its modes.
+pub const CLAUDE_CONVERSATION_MODES: &[&str] = &[
+    "default",
+    "acceptEdits",
+    "auto",
+    "plan",
+    "bypassPermissions",
+];
+
+/// How a Claude terminal that asks starts; `null` is as Claude Code's own settings say.
+/// Skipping everything isn't among them: that is `engines.claudeTerminalsAsk`.
+pub const CLAUDE_TERMINAL_MODES: &[&str] = &["default", "acceptEdits", "auto", "plan"];
+
+/// Something that can be a model's name. It ends up on a command line, where it must
+/// not pass for an option.
+pub fn is_model_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:/@[]-".contains(&b))
+}
 
 pub fn is_project_only_field(path: &str) -> bool {
     PROJECT_ONLY_FIELDS.contains(&path)
@@ -559,6 +595,10 @@ pub fn is_known_field(path: &str) -> bool {
             | "engines.agentWslDistro"
             | "engines.resumeTerminals"
             | "engines.claudeTerminalsAsk"
+            | "engines.claudeModel"
+            | "engines.claudeEffort"
+            | "engines.claudeConversationMode"
+            | "engines.claudeTerminalMode"
             | "workspace.userName"
             | "workspace.claudeBrowserMode"
             | "workspace.claudeWatchEnabled"
@@ -601,6 +641,9 @@ fn validate_field(path: &str, value: &Value) -> Result<(), String> {
             "engines.defaultEngineId"
                 | "engines.defaultShellId"
                 | "engines.agentWslDistro"
+                | "engines.claudeModel"
+                | "engines.claudeEffort"
+                | "engines.claudeTerminalMode"
                 | "workspace.lastAgent.kind"
                 | "workspace.lastAgent.customCommand"
                 | "storage.screenshotDirectory"
@@ -624,6 +667,13 @@ fn validate_field(path: &str, value: &Value) -> Result<(), String> {
         "engines.customShellProfiles" => ensure_array(value, &invalid),
         "engines.agentEnvironment" => ensure_enum(value, &["native", "wsl"], &invalid),
         "engines.resumeTerminals" | "engines.claudeTerminalsAsk" => ensure_bool(value, &invalid),
+        "engines.claudeModel" => match value.as_str() {
+            Some(name) if is_model_name(name) => Ok(()),
+            _ => Err(invalid),
+        },
+        "engines.claudeEffort" => ensure_enum(value, CLAUDE_EFFORTS, &invalid),
+        "engines.claudeConversationMode" => ensure_enum(value, CLAUDE_CONVERSATION_MODES, &invalid),
+        "engines.claudeTerminalMode" => ensure_enum(value, CLAUDE_TERMINAL_MODES, &invalid),
         "workspace.userName" | "storage.screenshotDirectory" => ensure_string(value, &invalid),
         "workspace.claudeBrowserMode" => ensure_enum(value, &["layered", "roots"], &invalid),
         "workspace.claudeWatchEnabled"
@@ -745,6 +795,10 @@ pub fn default_value(path: &str) -> Option<Value> {
         "engines.agentEnvironment" => Some(Value::String("native".to_string())),
         "engines.resumeTerminals" => Some(Value::Bool(true)),
         "engines.claudeTerminalsAsk" => Some(Value::Bool(false)),
+        "engines.claudeModel" | "engines.claudeEffort" | "engines.claudeTerminalMode" => {
+            Some(Value::Null)
+        }
+        "engines.claudeConversationMode" => Some(Value::String("default".to_string())),
         "workspace.userName" => Some(Value::String(String::new())),
         "workspace.claudeBrowserMode" => Some(Value::String("layered".to_string())),
         "workspace.claudeWatchEnabled" => Some(Value::Bool(true)),
@@ -1339,6 +1393,31 @@ mod tests {
             Some(&Value::String("dark".into()))
         );
         assert_eq!(project.leaf_paths(), vec!["appearance.theme"]);
+    }
+
+    #[test]
+    fn how_claude_starts_takes_only_what_claude_does() {
+        let ok = |field, value: Value| validate_field(field, &value).is_ok();
+        for (field, good, bad) in [
+            ("engines.claudeModel", "claude-opus-5-5[1m]", "--resume"),
+            ("engines.claudeEffort", "xhigh", "ultracode"),
+            (
+                "engines.claudeConversationMode",
+                "bypassPermissions",
+                "autoReview",
+            ),
+            (
+                "engines.claudeTerminalMode",
+                "acceptEdits",
+                "bypassPermissions",
+            ),
+        ] {
+            assert!(ok(field, good.into()), "{field} {good}");
+            assert!(!ok(field, bad.into()), "{field} {bad}");
+            assert!(is_personal_only_field(field), "{field}");
+        }
+        assert!(ok("engines.claudeModel", Value::Null));
+        assert!(!ok("engines.claudeConversationMode", Value::Null));
     }
 
     #[test]

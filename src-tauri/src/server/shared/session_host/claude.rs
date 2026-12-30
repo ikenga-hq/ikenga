@@ -18,6 +18,7 @@ use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, watch};
 
+use super::claude_start;
 use super::driver::{
     Driver, DriverCaps, DriverEvent, EventSink, Found, LiveEngine, StartSpec, TerminalStart,
     TurnEnd,
@@ -699,6 +700,7 @@ impl Driver for ClaudeDriver {
             if let Some(usd) = spec.max_budget_usd {
                 args.extend(["--max-budget-usd".to_string(), format!("{usd:.4}")]);
             }
+            args.extend(claude_start::effort_args(env));
             let cmd = chi_exec::engine_command(&launch, &args, &spec.cwd, true);
             // Its own process group, so stopping it reaches the commands it
             // started; killed with this process if that is ever dropped.
@@ -753,6 +755,7 @@ impl Driver for ClaudeDriver {
             if let Some(m) = chi_exec::chi_claude_model(start.model) {
                 args.extend(["--model".to_string(), m]);
             }
+            args.extend(claude_start::effort_args(env));
             if let Some(path) = start.settings {
                 args.extend(["--settings".to_string(), engine_path(path, in_wsl)]);
             }
@@ -1033,6 +1036,10 @@ fn line_of(v: &Value) -> String {
 impl LiveEngine for ClaudeProcess {
     fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    fn path(&self, path: &Path) -> String {
+        engine_path(path, self.in_wsl)
     }
 
     fn prompt<'a>(

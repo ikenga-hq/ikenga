@@ -113,7 +113,7 @@ describe('RestoreWizard', () => {
 			'The others',
 			'Not on this computer, so your choice stays',
 		]);
-		expect(settings.textContent).toContain('Claude terminals: Asks first → Works without asking');
+		expect(settings.textContent).toContain('Claude terminals: Asks → Skip all permissions');
 		expect(settings.textContent).toContain('Dark or light: Dark → Light');
 		expect(settings.textContent).toContain('Shell: nu');
 	});

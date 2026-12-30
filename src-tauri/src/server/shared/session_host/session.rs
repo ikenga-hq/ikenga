@@ -14,18 +14,20 @@ use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
+use super::claude_start;
 use super::driver::{
-    Driver, DriverEvent, EventSink, LiveEngine, StartSpec, TerminalStart, TurnEnd,
+    Driver, DriverCaps, DriverEvent, EventSink, LiveEngine, StartSpec, TerminalStart, TurnEnd,
 };
 use super::files::{self, Attachment, Making, PromptContent, SessionFiles, Staged};
-use super::log::{now_ms, EventLog, Scan};
+use super::handover::{self, Handover};
+use super::log::{is_answer, now_ms, Engines, EventLog, Kept, Scan};
 use super::store::{self, SessionRow};
 use super::terminal::{Procs, TerminalInfo, TerminalSpec, Terminals};
 use super::{
     asks, Actor, HostError, LiveState, PromptOutcome, QueuedPrompt, SessionHandle, Shared, Status,
 };
 use crate::access::KeepAlive;
-use crate::server::shared::acp_mode::{AcpSessionMode, MODE_DEFAULT};
+use crate::server::shared::acp_mode::{AcpSessionMode, MODE_AUTO, MODE_DEFAULT, MODE_PLAN};
 use crate::server::shared::chi_exec::{self, now_iso};
 use crate::server::shared::chi_runner;
 use crate::server::shared::spending::{
@@ -80,6 +82,12 @@ pub(super) enum Command {
     },
     SetModel {
         model: String,
+        reply: Reply<()>,
+    },
+    SwitchEngine {
+        engine: String,
+        model: Option<String>,
+        by: Actor,
         reply: Reply<()>,
     },
     SetMode {
@@ -218,6 +226,11 @@ const FAILED_AT_ONCE_MS: i64 = 5_000;
 const WITH_A_KEY: &str = "Claude is paid for with a key here, so the spending limit \
 applies after all. Send the message again to go on.";
 
+/// The modes that mean the same with every engine, as Ikenga itself decides
+/// what they let through (`codex::policy`, `opencode::policy`). Only these go
+/// along to another one: a switch must never ask less than before.
+const GO_ALONG: [&str; 3] = [MODE_DEFAULT, MODE_AUTO, MODE_PLAN];
+
 const RESTARTED: &str = "The server stopped during this turn.";
 
 struct Session {
@@ -260,25 +273,31 @@ struct Session {
     /// Attachments in a message that was sent on to the engine.
     carried: HashSet<String>,
     idle_since: Option<Instant>,
+    /// What the conversation has cost, whoever answered.
     total_cost: Option<f64>,
+    /// The engine's own running total.
+    engine_cost: Option<f64>,
 
     // What is spent (`shared::spending`).
     billing: Option<Billing>,
-    /// It had cost something before it came here, and nobody knows how much.
-    began_elsewhere: bool,
-    /// What the running process was told it may spend, and where the total
-    /// stood when it started.
+    /// The engines that had it before it came here, so that it had cost
+    /// something and nobody knows how much.
+    began_elsewhere: HashSet<String>,
+    /// What the running process was told it may spend, and where its engine's
+    /// total stood when it started.
     budget: Option<f64>,
-    total_at_start: Option<f64>,
+    cost_at_start: Option<f64>,
     /// Moves when what is held at a limit might be able to go on.
     spending_moved: Option<watch::Receiver<u64>>,
     /// While it is held at a limit: when to try again anyway.
     try_again: Option<Instant>,
     /// The last thing said about the limit, so it isn't said twice.
     limit_said: Option<String>,
-
     /// A turn has finished in this conversation, so the engine has it.
     established: bool,
+    /// Who else has had it. `current` and `established` are only for the
+    /// scan: `row` and the field above are what counts here.
+    engines: Engines,
     /// What to go back to if the engine refuses a change.
     before_model: Option<Option<String>>,
     before_mode: Option<String>,
@@ -291,20 +310,30 @@ pub(super) async fn open(
     shared: Arc<Shared>,
     mut row: SessionRow,
 ) -> Result<Arc<SessionHandle>, String> {
-    let driver = shared.driver(&row.engine_id).map_err(|e| e.message)?;
-    // The row can be written by `db_exec`: that must not be a way to skip
-    // everything, so nobody's choice of that outlives this process.
     let stored = row.clone();
-    let stopped_skipping = super::skips_everything(&row.mode);
-    if stopped_skipping || super::parse_mode(&row.mode, driver.capabilities().modes).is_err() {
-        row.mode = MODE_DEFAULT.to_string();
-    }
     shared.env.ensure_cache_dir()?;
     let (dir, id) = (shared.env.cache_dir.clone(), row.id.clone());
     let (log, scan, created) = tokio::task::spawn_blocking(move || EventLog::open(&dir, &id))
         .await
         .map_err(|e| format!("open session log: {e}"))??;
     let log = Arc::new(log);
+    if let Some((engine, model)) = &scan.engines.current {
+        // The server went away after a switch was logged and before the row
+        // said so. The log is the conversation.
+        if *engine != row.engine_id {
+            let known = scan.engines.kept.get(engine);
+            row.external_id = known.and_then(|k| k.external_id.clone());
+            row.engine_id = engine.clone();
+            row.model = model.clone();
+        }
+    }
+    let driver = shared.driver(&row.engine_id).map_err(|e| e.message)?;
+    // The row can be written by `db_exec`: that must not be a way to skip
+    // everything, so nobody's choice of that outlives this process.
+    let stopped_skipping = super::skips_everything(&row.mode);
+    if stopped_skipping || super::parse_mode(&row.mode, driver.capabilities().modes).is_err() {
+        row.mode = MODE_DEFAULT.to_string();
+    }
     let (tx, commands) = mpsc::unbounded_channel();
     let (events_tx, events) = mpsc::channel(256);
     let (head, head_rx) = watch::channel(log.last_seq());
@@ -315,15 +344,13 @@ pub(super) async fn open(
         held: None,
         turn_started_at: None,
         terminal: None,
+        capabilities: capabilities(&shared, &*driver),
     });
     let (status, status_rx) = watch::channel(status);
-    let mut capabilities = driver.capabilities();
-    capabilities.open_in_terminal &= shared.terminals.is_some();
     let files = SessionFiles::new(&shared.env.cache_dir, &row.id);
     let handle = Arc::new(SessionHandle {
         id: row.id.clone(),
         cwd: row.cwd.clone(),
-        capabilities,
         log: log.clone(),
         head: head_rx,
         status: status_rx,
@@ -359,14 +386,16 @@ pub(super) async fn open(
         carried: HashSet::new(),
         idle_since: None,
         total_cost: None,
+        engine_cost: None,
         billing: None,
-        began_elsewhere: false,
+        began_elsewhere: HashSet::new(),
         budget: None,
-        total_at_start: None,
+        cost_at_start: None,
         spending_moved: shared.spending.as_ref().map(|s| s.changes()),
         try_again: None,
         limit_said: None,
         established: false,
+        engines: Engines::default(),
         before_model: None,
         before_mode: None,
         log_error: None,
@@ -383,6 +412,13 @@ pub(super) async fn open(
     }
     tokio::spawn(session.run(commands));
     Ok(handle)
+}
+
+/// What `driver` can do here.
+fn capabilities(shared: &Shared, driver: &dyn Driver) -> DriverCaps {
+    let mut capabilities = driver.capabilities();
+    capabilities.open_in_terminal &= shared.terminals.is_some();
+    capabilities
 }
 
 impl Session {
@@ -407,8 +443,25 @@ impl Session {
             && self.row.log_epoch.as_deref() != Some(self.log.epoch());
         self.row.log_epoch = Some(self.log.epoch().to_string());
         self.total_cost = scan.total_cost_usd;
-        self.began_elsewhere = self.row.external_id.is_some() && self.total_cost.is_none();
-        self.established = self.log.last_seq() > 0 && scan.open_turn.is_none();
+        self.engine_cost = scan.engine_cost_usd;
+        self.engines = scan.engines;
+        self.established = if self.engines.kept.is_empty() {
+            self.log.last_seq() > 0 && scan.open_turn.is_none()
+        } else {
+            self.engines.established
+        };
+        self.starts_afresh();
+        if self.row.external_id.is_none() {
+            self.counts_afresh();
+        }
+        let now = (&self.row.engine_id, &self.row.external_id, self.engine_cost);
+        let left = self.engines.kept.iter();
+        let left = left.map(|(engine, k)| (engine, &k.external_id, k.cost_usd));
+        self.began_elsewhere = left
+            .chain([now])
+            .filter(|(_, id, cost)| id.is_some() && cost.is_none())
+            .map(|(engine, _, _)| engine.clone())
+            .collect();
         if history_missing {
             self.emit(notice(
                 "history_missing",
@@ -685,6 +738,7 @@ impl Session {
             held: self.held.map(End::as_str),
             turn_started_at: self.turn.as_ref().map(|t| t.started_at),
             terminal: self.terminal.as_ref().map(|t| t.info.clone()),
+            capabilities: capabilities(&self.shared, &*self.driver),
         };
         self.status.send_if_modified(|s| {
             let changed = **s != status;
@@ -760,7 +814,7 @@ impl Session {
     async fn start_engine(&mut self) -> Result<(), String> {
         let budget = self.turn.as_ref().and_then(|t| t.allowance.as_ref());
         self.budget = budget.and_then(|a| a.budget_usd);
-        self.total_at_start = self.total_cost;
+        self.cost_at_start = self.engine_cost;
         self.generation += 1;
         self.named = false;
         let spec = StartSpec {
@@ -843,12 +897,17 @@ impl Session {
         self.stop_engine(false).await;
         let (files, dir) = (self.files.clone(), self.shared.env.cache_dir.clone());
         let mine = format!("{}.", self.row.id);
-        let claude = self.row.external_id.clone();
-        let claude = claude.filter(|_| self.row.engine_id == "claude-code");
+        // Claude may have it from before a switch, or from after one.
+        let claude = if self.row.engine_id == "claude-code" {
+            self.row.external_id.clone()
+        } else {
+            let kept = self.engines.kept.get("claude-code");
+            kept.and_then(|k| k.external_id.clone())
+        };
         // The log, one set aside as unreadable, and the output file.
         let erased = tokio::task::spawn_blocking(move || {
             if let Some(id) = claude {
-                store::note_deleted(&dir, &id, now_ms())?;
+                store::note_hidden(&dir, &id, now_ms())?;
             }
             files.remove_all()?;
             for entry in std::fs::read_dir(dir)? {
@@ -902,17 +961,24 @@ impl Session {
                 .or_else(|| prompt.attachments.first().map(|a| a.name.clone()));
         }
         let starting = self.engine.is_none();
+        let known = self.log.last_seq();
+        let telling = self.engines.behind.is_some() && !handover::is_command(&prompt.text);
+        self.engines.telling = telling;
         let mut content: Vec<Value> = prompt.attachments.iter().map(|a| a.to_block()).collect();
         if !prompt.text.is_empty() {
             content.push(json!({ "type": "text", "text": prompt.text }));
         }
         self.open_turn(id, "prompt", agent, allowance);
-        self.emit(json!({
+        let mut message = json!({
             "type": "user_message",
             "client_id": prompt.client_id,
             "content": content,
             "from": prompt.from,
-        }));
+        });
+        if telling {
+            message["told"] = json!(true);
+        }
+        self.emit(message);
         self.carried
             .extend(prompt.attachments.iter().map(|a| a.id.clone()));
         if starting {
@@ -930,9 +996,25 @@ impl Session {
             self.row.state = LiveState::Running;
         }
         self.changed().await;
+        let earlier = if telling {
+            self.earlier(known)
+        } else {
+            Ok(None)
+        };
+        let text = match earlier {
+            Ok(None) => prompt.text,
+            Ok(Some(h)) => handover::with(&h.text, &prompt.text),
+            Err(e) => {
+                // It must not answer as if there had been nothing before.
+                self.stop_engine(true).await;
+                let error = format!("The earlier conversation couldn't be read ({e}).");
+                self.end_turn(End::Failed, Some(error), None, None).await;
+                return Ok(());
+            }
+        };
         // A process that just died also reports it, which ends the turn.
         if let Some(engine) = &self.engine {
-            if let Err(e) = engine.prompt(&prompt.text, &prompt.attachments).await {
+            if let Err(e) = engine.prompt(&text, &prompt.attachments).await {
                 tracing::debug!("session {}: prompt not written: {e}", self.row.id);
             }
         }
@@ -959,6 +1041,7 @@ impl Session {
         };
         self.emit(json!({
             "type": "turn_started", "turn_id": turn.id, "origin": origin, "mode": self.row.mode,
+            "engine": self.row.engine_id,
         }));
         self.turn = Some(turn);
         self.idle_since = None;
@@ -1005,11 +1088,21 @@ impl Session {
         }
         self.record_cost(&turn, end, total_cost, usage.as_ref());
         if let Some(total) = total_cost {
-            // The engine counts up over the whole conversation.
-            let before = self.total_cost.filter(|b| *b <= total).unwrap_or(0.0);
-            event["cost_usd"] = json!(total - before);
-            event["cost_total_usd"] = json!(total);
-            self.total_cost = Some(total);
+            // The engine counts up over the whole conversation, or over its
+            // own part of one that had others.
+            let before = self.engine_cost.filter(|b| *b <= total).unwrap_or(0.0);
+            let cost = total - before;
+            let spent = match self.total_cost {
+                Some(spent) if self.engine_cost != Some(spent) => spent + cost,
+                _ => total,
+            };
+            event["cost_usd"] = json!(cost);
+            event["cost_total_usd"] = json!(spent);
+            if spent != total {
+                event["cost_engine_usd"] = json!(total);
+            }
+            self.total_cost = Some(spent);
+            self.engine_cost = Some(total);
         }
         if let Some(u) = usage {
             event["usage"] = u;
@@ -1018,6 +1111,10 @@ impl Session {
         if matches!(end, End::Done | End::Cancelled) {
             self.established = true;
         }
+        if end == End::Done {
+            self.engines.answered();
+        }
+        self.engines.telling = false;
         self.row.state = match end {
             End::Failed => LiveState::Failed,
             End::Interrupted => LiveState::Interrupted,
@@ -1171,8 +1268,22 @@ impl Session {
 
     async fn agent(&self) -> Option<Agent> {
         self.shared.spending.as_ref()?;
-        let (db, engine) = (&self.shared.env.db, &self.row.engine_id);
-        spending::agent_of(db, &self.row.id, engine, self.row.external_id.as_deref()).await
+        let (db, id) = (&self.shared.env.db, &self.row.id);
+        let now = (&self.row.engine_id, &self.row.external_id);
+        // A seat can know it by what another engine had of it.
+        let before = self.engines.kept.iter().map(|(e, k)| (e, &k.external_id));
+        for (engine, external_id) in std::iter::once(now).chain(before) {
+            let agent = spending::agent_of(db, id, engine, external_id.as_deref()).await;
+            if agent.is_some() {
+                return agent;
+            }
+        }
+        None
+    }
+
+    /// Whether the engine had this before it came here.
+    fn from_elsewhere(&self) -> bool {
+        self.began_elsewhere.contains(&self.row.engine_id)
     }
 
     /// Leave to spend on one turn. `None`: no limit can apply to it.
@@ -1206,9 +1317,9 @@ impl Session {
         match (self.budget, allowance.and_then(|a| a.budget_usd)) {
             (None, None) => false,
             (Some(had), Some(may)) => {
-                let spent = match (self.total_cost, self.total_at_start) {
+                let spent = match (self.engine_cost, self.cost_at_start) {
                     (Some(now), Some(then)) => now - then,
-                    (Some(now), None) if !self.began_elsewhere => now,
+                    (Some(now), None) if !self.from_elsewhere() => now,
                     (None, _) => 0.0,
                     _ => return true,
                 };
@@ -1262,9 +1373,10 @@ impl Session {
             (Some(usd), Some(id)) => Amount::Total {
                 meter: format!("{engine}:{id}"),
                 usd,
-                before: match self.total_cost {
+                // Its own, and not what others in this conversation cost.
+                before: match self.engine_cost {
                     Some(before) => Some(before),
-                    None => (!self.began_elsewhere).then_some(0.0),
+                    None => (!self.from_elsewhere()).then_some(0.0),
                 },
             },
             _ if matches!(end, End::Done | End::Cancelled) && usage.is_some() => {
@@ -1406,6 +1518,14 @@ impl Session {
                 format!("{name} hasn't started on this conversation yet. Send a message first."),
             ));
         };
+        // Its own screen shows, and continues, only what it knows itself.
+        let missed = self.earlier(self.log.last_seq());
+        if missed.map_err(HostError::internal)?.is_some() {
+            return Err(HostError::new(
+                "nothing_to_resume",
+                format!("{name} hasn't been told what happened since. Send a message first."),
+            ));
+        }
         self.alone().await?;
         self.park().await;
 
@@ -1712,6 +1832,9 @@ impl Session {
         if content {
             self.ensure_turn().await;
         }
+        if is_answer(&update) {
+            self.engines.answered();
+        }
         if kind == "agent_message_chunk" && update.get("_meta").is_none() {
             if let Some(turn) = &mut self.turn {
                 let piece = update["content"]["text"].as_str().unwrap_or_default();
@@ -1928,6 +2051,8 @@ impl Session {
             // The engine never kept this conversation, so there is nothing
             // to resume: the next prompt starts it afresh.
             self.row.external_id = None;
+            self.counts_afresh();
+            self.starts_afresh();
         }
         match &self.turn {
             Some(t) if t.cancelled.is_some() => {
@@ -2060,19 +2185,25 @@ impl Session {
                 let _ = reply.send(r);
             }
             Command::SetModel { model, reply } => {
-                if self.row.model.as_deref() != Some(&model) {
-                    self.before_model = Some(self.row.model.replace(model.clone()));
-                    if let Some(engine) = &self.engine {
-                        let _ = engine.set_model(&model);
-                    }
-                    let mut event = notice("model_changed", &format!("Model changed to {model}."));
-                    event["model"] = json!(model);
-                    self.emit(event);
-                    self.changed().await;
-                }
+                self.set_model(model).await;
                 let _ = reply.send(Ok(()));
             }
+            Command::SwitchEngine {
+                engine,
+                model,
+                by,
+                reply,
+            } => {
+                let r = self.switch_engine(engine, model, by).await;
+                let _ = reply.send(r);
+            }
             Command::SetMode { mode, reply } => {
+                // Asked when another engine had it.
+                let offered = self.driver.capabilities().modes;
+                if let Err(e) = super::parse_mode(mode.as_acp_id(), offered) {
+                    let _ = reply.send(Err(e));
+                    return;
+                }
                 if self.row.mode != mode.as_acp_id() {
                     self.before_mode = Some(self.row.mode.clone());
                     if let Some(engine) = &self.engine {
@@ -2114,6 +2245,194 @@ impl Session {
             // Handled by the loop, which they end.
             Command::Shutdown { .. } | Command::Delete { .. } => {}
         }
+    }
+
+    async fn set_model(&mut self, model: String) {
+        if self.row.model.as_deref() == Some(&model) {
+            return;
+        }
+        self.before_model = Some(self.row.model.replace(model.clone()));
+        if let Some(engine) = &self.engine {
+            let _ = engine.set_model(&model);
+        }
+        let mut event = notice("model_changed", &format!("Model changed to {model}."));
+        event["model"] = json!(model);
+        self.emit(event);
+        self.changed().await;
+    }
+
+    // ── another engine ──────────────────────────────────────────────────
+
+    /// Let `engine` go on with the conversation. The one that had it keeps
+    /// its own record, so that it can be asked again; the new one is told
+    /// what it doesn't know with the next message (`handover`).
+    async fn switch_engine(
+        &mut self,
+        engine: String,
+        model: Option<String>,
+        by: Actor,
+    ) -> Result<(), HostError> {
+        self.may_start()?;
+        let driver = self.shared.driver(&engine)?;
+        if engine == self.row.engine_id {
+            // Two devices at once, or only another model of the same one.
+            if let Some(model) = model {
+                self.set_model(model).await;
+            }
+            return Ok(());
+        }
+        let left = self.driver.name();
+        if self.turn.is_some() {
+            return Err(HostError::new(
+                "busy",
+                format!("Wait until {left} has finished, or stop it first."),
+            ));
+        }
+        // Where none is named, Claude goes on with the one it had in this
+        // conversation, or begins with the person's usual one.
+        let model = match self.engines.kept.get(&engine) {
+            _ if model.is_some() || engine != "claude-code" => model,
+            Some(before) => before.model.clone(),
+            None => claude_start::model(&self.shared.env),
+        };
+        // At no point are there two.
+        self.stop_engine(false).await;
+        self.flush();
+        let last = self.log.last_seq();
+        let external_id = self.row.external_id.take();
+        if let (true, Some(id)) = (self.row.engine_id == "claude-code", &external_id) {
+            self.hide_claudes_record(id).await;
+        }
+        let kept = Kept {
+            // Without a record of its own it knows nothing.
+            seen: match external_id {
+                Some(_) => self.engines.behind.unwrap_or(last),
+                None => 0,
+            },
+            external_id,
+            cost_usd: self.engine_cost,
+            established: self.established,
+            model: self.row.model.clone(),
+        };
+        let previous = json!({
+            "engine": self.row.engine_id, "name": left, "model": self.row.model,
+        });
+        let known = self
+            .engines
+            .switch(&self.row.engine_id, kept.clone(), &engine, model.clone());
+        let again = known.external_id.is_some();
+        self.driver = driver;
+        self.row.engine_id = engine;
+        self.row.model = model;
+        self.row.external_id = known.external_id;
+        self.established = known.established;
+        self.engine_cost = known.cost_usd;
+        // Who paid for the other one says nothing about this one.
+        self.billing = None;
+        if self.held == Some(End::Limit) {
+            // What applies to this one may be something else.
+            self.try_again = Some(Instant::now());
+        }
+        self.before_model = None;
+        self.before_mode = None;
+        self.starts_afresh();
+
+        let name = self.driver.name();
+        let offered = self.driver.capabilities().modes;
+        let mode = self.row.mode.as_str();
+        let asks_again = !(GO_ALONG.contains(&mode) && offered.contains(&mode));
+        // Only to say how much there is: it is written again when it is sent.
+        let earlier = self.earlier(last).unwrap_or_default();
+        let mut message = match &earlier {
+            None => format!("{name} answers from here."),
+            Some(_) if again => format!(
+                "{name} answers here again. With your next message it is told what was said and \
+                 done in the meantime."
+            ),
+            Some(_) => format!(
+                "{name} answers from here. With your next message it gets what was said so far, \
+                 word for word, and a line for each step that was taken."
+            ),
+        };
+        if let Some(n) = earlier.as_ref().map(|h| h.left_out).filter(|n| *n > 0) {
+            message.push_str(&format!(" {n} older messages don't fit and are left out."));
+        }
+        if asks_again {
+            message.push_str(" It asks first, whatever was set before.");
+        }
+        self.emit(json!({
+            "type": "engine_changed",
+            "engine": self.row.engine_id,
+            "name": name,
+            "model": self.row.model,
+            "previous": previous,
+            "carried": earlier.map(|h| json!({ "messages": h.messages, "left_out": h.left_out })),
+            "message": message,
+            "by": by,
+            "kept": kept,
+        }));
+        if asks_again {
+            self.mode_is(MODE_DEFAULT);
+        }
+        // What went wrong before was the other one's.
+        self.row.error = None;
+        self.row.state = if last > 0 {
+            LiveState::Parked
+        } else {
+            LiveState::Idle
+        };
+        self.row.last_seen_at = Some(now_iso());
+        self.changed().await;
+        Ok(())
+    }
+
+    /// Claude's record of what was said before the switch is part of this
+    /// conversation, not a session to go on with besides. While Claude has the
+    /// conversation, the row says so; from here on this does.
+    async fn hide_claudes_record(&self, id: &str) {
+        let (dir, id) = (self.shared.env.cache_dir.clone(), id.to_string());
+        let noted = tokio::task::spawn_blocking(move || store::note_hidden(&dir, &id, now_ms()));
+        // It is listed twice then, which is no reason not to switch.
+        if let Ok(Err(e)) = noted.await {
+            tracing::warn!("session {}: Claude's record stays listed: {e}", self.row.id);
+        }
+    }
+
+    /// An engine without a record of its own has to be told everything, once
+    /// others have had the conversation too.
+    fn starts_afresh(&mut self) {
+        if self.row.external_id.is_none() && !self.engines.kept.is_empty() {
+            self.engines.behind = Some(0);
+        }
+    }
+
+    /// And it counts what it costs from nothing again.
+    fn counts_afresh(&mut self) {
+        self.engine_cost = None;
+        self.began_elsewhere.remove(&self.row.engine_id);
+    }
+
+    /// What the engine hasn't been told of the events up to `upto`.
+    fn earlier(&self, upto: u64) -> Result<Option<Handover>, String> {
+        let Some(after) = self.engines.behind else {
+            return Ok(None);
+        };
+        let name = self.driver.name();
+        let first = self.engines.first.as_deref();
+        let first = first.and_then(|id| self.shared.driver(id).ok());
+        let to = handover::For {
+            name,
+            before: match first {
+                Some(first) if after == 0 => first.name(),
+                _ => name,
+            },
+            again: after > 0,
+            path: &|p| match &self.engine {
+                Some(engine) => engine.path(p),
+                None => p.display().to_string(),
+            },
+        };
+        handover::write(&self.log, after, upto, &to)
     }
 
     fn mode(&self) -> AcpSessionMode {
