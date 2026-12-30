@@ -114,6 +114,8 @@ while IFS= read -r line; do
 done
 "#;
 
+mod ahead;
+
 struct TestTerminals(Arc<PtyManager>);
 
 impl Terminals for TestTerminals {

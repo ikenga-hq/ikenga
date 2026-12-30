@@ -651,6 +651,12 @@ impl Driver for ClaudeDriver {
         true
     }
 
+    /// It is slow to start, and gives its tool servers up to two seconds
+    /// before its first answer.
+    fn starts_ahead(&self) -> bool {
+        true
+    }
+
     fn provider(&self, _model: Option<&str>) -> String {
         "anthropic".into()
     }

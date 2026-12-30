@@ -1,5 +1,19 @@
 # ikenga-desktop
 
+## 0.46.0
+
+### Minor Changes
+
+- 5f58e6a: Conversations with Claude answer sooner. Claude now starts when you open a conversation, or as soon as you write the first message of a new one, instead of only after you send it. Before, the first answer waited for Claude and its tools to start, and so did the first one after a break of ten minutes.
+
+### Patch Changes
+
+- bd21235: `ikenga-server` gives up its lock on a data folder at once when it stops, also while it is starting another program.
+- bd21235: Claude in a terminal reaches Ikenga when your computer has a proxy set for command-line programs. Until now it asked the proxy, so its cost, steps and requests were missing, and Claude showed "hook failed, exited with code 7" at every step.
+
+  When Claude can't reach Ikenga for another reason, it no longer shows that at each step. The line above the terminal says it instead, after a minute.
+- 88da2db: HTML files look as they do in a browser. Ikenga's own colours and dark mode were put over them, which could change their colours and spacing or make text unreadable. Pages made for Ikenga still follow its looks. On Windows, a page also finds its stylesheets and pictures in a neighbouring folder of the project.
+
 ## 0.45.0
 
 ### Minor Changes

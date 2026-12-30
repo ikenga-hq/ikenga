@@ -43,6 +43,11 @@ const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 const notSignedIn = (program: string) =>
 	`You’re not signed in to ${program} here. Choose the shared key, or sign in from Settings, AI accounts.`;
 
+/** The host takes one back that nothing was sent to for ten minutes. */
+const SPARE_MS = 9 * 60_000;
+/** Settings are often changed one after the other. */
+const SETTLED_MS = 400;
+
 type Projects = Awaited<ReturnType<typeof startProjects>>['projects'];
 
 /** Why no engine can be used, from what detection found. */
@@ -114,8 +119,12 @@ export function NewConversation({
 	useAboveKeyboard(foot, touch);
 
 	const mounted = useRef(true);
-	/** Made, but its first message was refused: used again, or taken back. */
-	const spare = useRef<{ sessionId: string; made: string } | null>(null);
+	/** Made, but nothing was sent to it: its message is being written, or was
+	 *  refused. Used again, or taken back. */
+	const spare = useRef<{ sessionId: string; made: string; at: number } | null>(null);
+	const making = useRef<Promise<void>>(Promise.resolve());
+	/** When somebody began to write, or wrote again after a long break. */
+	const [wrote, setWrote] = useState(0);
 	useEffect(() => {
 		mounted.current = true;
 		return () => {
@@ -195,28 +204,63 @@ export function NewConversation({
 	const mode = ownMode ?? (usual && !notHere ? usual.mode : 'default');
 	const ready = found && on !== null && (asked || !usual || !loosens(usual.mode));
 
+	const options: StartOptions = {
+		engineId: engine,
+		projectId: where?.id ?? null,
+		cwd: where?.root ?? null,
+		model,
+		mode,
+		account: paid.account,
+	};
+	const made = JSON.stringify(options);
+	/** Take back the one there is, unless it is as asked for now. */
+	const dropOther = () => {
+		const was = spare.current;
+		if (!was || (was.made === made && Date.now() - was.at < SPARE_MS)) return;
+		discardEmpty(was.sessionId);
+		spare.current = null;
+		holdAgain(NEW);
+	};
+
+	const denied = cannotStart(status);
+	// Claude is slow to start, and so are its tools, so that begins while the
+	// message is written. On a shared key it is told how much with it.
+	const early =
+		wrote > 0 &&
+		engine === 'claude-code' &&
+		paid.account !== 'shared' &&
+		Boolean(ready && on) &&
+		!signedOut &&
+		!denied &&
+		!busy;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `made` says all of it
+	useEffect(() => {
+		if (!early) return;
+		const timer = setTimeout(() => {
+			// One after the other, so that none is left behind.
+			making.current = making.current.then(async () => {
+				dropOther();
+				if (spare.current) return;
+				const sessionId = await create(options, true);
+				if (mounted.current) spare.current = { sessionId, made, at: Date.now() };
+				else discardEmpty(sessionId);
+			});
+			// Pressing Start says what is wrong.
+			making.current = making.current.catch(() => {});
+		}, SETTLED_MS);
+		return () => clearTimeout(timer);
+	}, [early, made, wrote]);
+
 	const start = async (text: string) => {
 		setBusy(true);
 		setError(null);
-		const options: StartOptions = {
-			engineId: engine,
-			projectId: where?.id ?? null,
-			cwd: where?.root ?? null,
-			model,
-			mode,
-			account: paid.account,
-		};
-		const made = JSON.stringify(options);
 		try {
-			if (spare.current && spare.current.made !== made) {
-				discardEmpty(spare.current.sessionId);
-				spare.current = null;
-				holdAgain(NEW);
-			}
+			await making.current;
+			dropOther();
 			const sessionId = spare.current?.sessionId ?? (await create(options));
 			spare.current = null;
 			const keep = () => {
-				if (mounted.current) spare.current = { sessionId, made };
+				if (mounted.current) spare.current = { sessionId, made, at: Date.now() };
 				else discardEmpty(sessionId);
 			};
 			if (!(await uploadHeld(NEW, sessionId))) {
@@ -244,6 +288,7 @@ export function NewConversation({
 				restoreDraft(sessionId, text, files);
 			}
 			clearDraft(NEW);
+			setWrote(0);
 			if (mounted.current) onCreated(sessionId);
 		} catch (e) {
 			const refused = toStartError(e);
@@ -254,7 +299,6 @@ export function NewConversation({
 		}
 	};
 
-	const denied = cannotStart(status);
 	const missing = found && !accounts.isLoading ? noEngine(found, canUse) : null;
 	const stopped: { title: string; detail: string; again?: boolean; icon?: ReactNode } | null =
 		on === false
@@ -425,6 +469,7 @@ export function NewConversation({
 							blocked={!ready ? 'Still checking which engines are here.' : signedOut}
 							busy={busy}
 							keys="Enter to start, Shift+Enter for a new line"
+							onWriting={() => setWrote((at) => (Date.now() - at < SPARE_MS ? at : Date.now()))}
 							onSend={(text) => void start(text)}
 						/>
 						{notHere && usual && (

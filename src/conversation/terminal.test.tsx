@@ -56,7 +56,7 @@ const view = (more: Partial<SessionView> = {}, session = {}) =>
 		hasEarlier: false,
 		capabilities: { open_in_terminal: true, set_model: true, modes: ['plan', 'default'] },
 		can: { send: true, set_mode: true, reason: null },
-		actions: { openTerminal, takeBack },
+		actions: { openTerminal, takeBack, prepare: vi.fn() },
 		...more,
 	}) as unknown as SessionView;
 const away = (more: Partial<SessionView> = {}) => view({ state: 'in_terminal', terminal, ...more });

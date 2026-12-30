@@ -35,7 +35,7 @@ pub const LOCK_FILE: &str = ".lock";
 /// same process.
 #[derive(Debug)]
 pub struct DataDirLock {
-    _file: File,
+    file: File,
     path: PathBuf,
 }
 
@@ -68,11 +68,20 @@ impl DataDirLock {
                 e
             });
         }
-        Ok(Self { _file: file, path })
+        Ok(Self { file, path })
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+}
+
+impl Drop for DataDirLock {
+    /// Closing the file is not enough: a program this process is starting at
+    /// that moment has a copy of it until it runs, and the lock with it.
+    fn drop(&mut self) {
+        // SAFETY: a valid fd owned by `self.file`.
+        unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
     }
 }
 
@@ -107,8 +116,11 @@ mod tests {
         let err = DataDirLock::acquire(tmp.path()).expect_err("a second child must not");
         assert_eq!(err.kind(), io::ErrorKind::WouldBlock, "{err}");
         assert!(err.to_string().contains("I-3"), "{err}");
+        // As a program has it that is just being started.
+        let copy = first.file.try_clone().unwrap();
         drop(first);
         DataDirLock::acquire(tmp.path()).expect("free again after the holder exits");
+        drop(copy);
     }
 
     /// I-3 across processes: a separate process holding the flock blocks us.

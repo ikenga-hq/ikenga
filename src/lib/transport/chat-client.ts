@@ -385,6 +385,11 @@ export class ChatWebSocketClient {
 		return this.send({ type: 'release_queue' });
 	}
 
+	/** A message is likely to come from here, so the engine can start. */
+	prepare(): boolean {
+		return this.send({ type: 'prepare' });
+	}
+
 	/** `answers`: question text → the choice, several choices, or free text. */
 	answerQuestion(requestId: string, answers: Record<string, string | string[]>): boolean {
 		return this.send({ type: 'answer_question', request_id: requestId, answers });

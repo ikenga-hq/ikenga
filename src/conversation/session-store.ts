@@ -255,6 +255,8 @@ export class SessionStore {
 					this.set({ problem: { kind: 'gone' } });
 					return;
 				}
+				// Nobody asked for it, and an older server doesn't know it.
+				if (m.re === 'prepare') return;
 				if (m.re === 'prompt' && m.client_id) this.forget(m.client_id);
 				this.set({
 					refused: { code: m.code, message: m.message ?? refusalText(m.missing) },
@@ -491,6 +493,9 @@ export class SessionStore {
 			},
 			stop: () => {
 				if (this.ready()) this.went(this.client.cancel());
+			},
+			prepare: () => {
+				if (this.connected && this.view.can?.send) this.client.prepare();
 			},
 			decide: async (ask, allow) => {
 				const row = ask.notificationId;

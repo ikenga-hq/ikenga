@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { __resetTerminalHooksForTests } from '@/lib/iyke/terminal-hooks';
 import { CostHud, type StatuslineSnapshot } from './cost-hud';
@@ -79,6 +79,27 @@ describe('CostHud per-terminal filtering', () => {
 		});
 		expect(screen.getByText(/listening for statusline telemetry/i)).toBeDefined();
 	});
+});
+
+// The hooks are quiet when they can't reach Ikenga, so this is where one sees it.
+it('says so when nothing is heard for a minute, until something is', async () => {
+	vi.useFakeTimers({ shouldAdvanceTime: true });
+	try {
+		eventHandlers.length = 0;
+		render(<CostHud sessionId="term-q" />);
+		await waitFor(() => expect(eventHandlers.length).toBeGreaterThan(0));
+		act(() => void vi.advanceTimersByTime(61_000));
+		expect(screen.getByText(/Nothing heard from Claude here yet/)).toBeDefined();
+		act(() => {
+			for (const h of eventHandlers) {
+				h({ payload: { ikenga_terminal_id: 'term-q', cost: { total_cost_usd: 0.5 } } });
+			}
+		});
+		expect(screen.queryByText(/Nothing heard/)).toBeNull();
+		expect(screen.getByText(/0\.500/)).toBeDefined();
+	} finally {
+		vi.useRealTimers();
+	}
 });
 
 // A browser session's HUD is fed by the daemon (gap audit rank 11): its

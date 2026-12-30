@@ -358,6 +358,20 @@ impl Slots {
     fn release(&self, id: &str) {
         self.lock().remove(id);
     }
+
+    /// Take a place only if one is free. `false`: there is none.
+    fn take_free(&self, id: &str, max: usize, owner: mpsc::WeakUnboundedSender<Command>) -> bool {
+        let mut slots = self.lock();
+        if slots.len() >= max {
+            return false;
+        }
+        let slot = Slot {
+            idle_since: None,
+            owner,
+        };
+        slots.insert(id.to_string(), slot);
+        true
+    }
 }
 
 // ─── the host ───────────────────────────────────────────────────────────────
@@ -506,18 +520,32 @@ impl SessionHost {
     }
 
     /// Create a session. No engine is started until the first prompt.
+    pub async fn create(&self, new: NewSession) -> Result<Arc<SessionHandle>, HostError> {
+        self.create_with(self.usual(new), None, false).await
+    }
+
+    /// Create one for somebody who is writing its first message, and get its
+    /// engine ready meanwhile. It is in no list until a device opens it or
+    /// the message comes. If neither happens it goes away by itself.
+    pub async fn create_ahead(&self, new: NewSession) -> Result<Arc<SessionHandle>, HostError> {
+        let session = self.create_with(self.usual(new), None, true).await?;
+        session.prepare();
+        Ok(session)
+    }
+
     /// One of Claude's that names no model gets the one the person set for it.
-    pub async fn create(&self, mut new: NewSession) -> Result<Arc<SessionHandle>, HostError> {
+    fn usual(&self, mut new: NewSession) -> NewSession {
         if new.engine_id == "claude-code" && new.model.is_none() {
             new.model = claude_start::model(&self.shared.env);
         }
-        self.create_with(new, None).await
+        new
     }
 
     async fn create_with(
         &self,
         new: NewSession,
         external_id: Option<String>,
+        ahead: bool,
     ) -> Result<Arc<SessionHandle>, HostError> {
         let env = &self.shared.env;
         let offered = self.shared.driver(&new.engine_id)?.capabilities().modes;
@@ -579,10 +607,19 @@ impl SessionHost {
             log_epoch: Some(log.epoch().to_string()),
         };
         let output = env.run_output_path(&id).to_string_lossy().into_owned();
-        store::insert(&env.db, &row, &output)
-            .await
-            .map_err(HostError::internal)?;
-        let session = self.get(&id).await?;
+        let session = if ahead {
+            let unlisted = Some(session::Unlisted::new(output, &self.shared.limits));
+            let session = session::open(self.shared.clone(), row, unlisted)
+                .await
+                .map_err(HostError::internal)?;
+            self.open.lock().await.insert(id, session.clone());
+            session
+        } else {
+            store::insert(&env.db, &row, &output)
+                .await
+                .map_err(HostError::internal)?;
+            self.get(&id).await?
+        };
         if skip {
             session.set_mode(MODE_BYPASS).await?;
         }
@@ -673,7 +710,8 @@ impl SessionHost {
             mode: None,
             account: self.began_with(engine_id, external_id).await?,
         };
-        self.create_with(new, Some(external_id.to_string())).await
+        self.create_with(new, Some(external_id.to_string()), false)
+            .await
     }
 
     /// Before a terminal runs `cmd`: when that resumes a conversation of
@@ -711,7 +749,7 @@ impl SessionHost {
             .await
             .map_err(HostError::internal)?
             .ok_or_else(HostError::not_found)?;
-        let handle = session::open(self.shared.clone(), row)
+        let handle = session::open(self.shared.clone(), row, None)
             .await
             .map_err(HostError::internal)?;
         open.insert(id.to_string(), handle.clone());
@@ -832,7 +870,14 @@ impl Drop for Attached {
 impl SessionHandle {
     pub fn attached(&self) -> Attached {
         self.devices.fetch_add(1, Ordering::SeqCst);
+        let _ = self.tx.send(Command::List);
         Attached(self.devices.clone())
+    }
+
+    /// Somebody is likely to write here soon: get the engine ready. Nobody
+    /// waits for it, and nobody is told when it can't be.
+    pub fn prepare(&self) {
+        let _ = self.tx.send(Command::Prepare);
     }
 
     #[cfg(all(test, unix, feature = "desktop"))]

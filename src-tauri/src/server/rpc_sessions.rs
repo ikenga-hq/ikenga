@@ -104,9 +104,10 @@ fn check_cwd(state: &AppState, cwd: Option<&str>) -> Result<(), HostError> {
 
 const ID: &[&str] = &["sessionId", "session_id"];
 
-/// `{engineId?, cwd?, projectId?, title?, model?, mode?, account?}` → the
-/// session row.
-/// Starts no engine: the first prompt does.
+/// `{engineId?, cwd?, projectId?, title?, model?, mode?, account?, ahead?}` →
+/// the session row.
+/// Starts no engine: the first prompt does. `ahead`: that is being written
+/// (`SessionHost::create_ahead`).
 pub(super) async fn create(state: &AppState, ctx: Option<&AccessCtx>, args: &Value) -> RpcResponse {
     let r = async {
         require_enabled(state).await?;
@@ -133,7 +134,11 @@ pub(super) async fn create(state: &AppState, ctx: Option<&AccessCtx>, args: &Val
             return Err(session_host::not_from_here());
         }
         check_cwd(state, new.cwd.as_deref())?;
-        let session = host(state)?.create(new).await?;
+        let session = if args["ahead"] == true {
+            host(state)?.create_ahead(new).await?
+        } else {
+            host(state)?.create(new).await?
+        };
         let status = session.status.borrow().clone();
         Ok(json!(status.session))
     }
