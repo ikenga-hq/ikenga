@@ -613,6 +613,7 @@ async fn a_view_only_device_watches_and_nothing_else() {
         json!({"type":"cancel"}),
         json!({"type":"unqueue","client_id":"x"}),
         json!({"type":"release_queue"}),
+        json!({"type":"prepare"}),
         json!({"type":"answer_question","request_id":"r","answers":{"q":"a"}}),
         json!({"type":"set_model","model":"m"}),
         json!({"type":"switch_engine","engine":"codex","model":"m"}),

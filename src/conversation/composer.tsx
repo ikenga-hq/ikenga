@@ -10,7 +10,7 @@ import {
 	SquareTerminal,
 	WifiOff,
 } from 'lucide-react';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
 
 import { cn } from '@/components/ui/utils';
 import { isMac } from '@/lib/platform';
@@ -142,6 +142,49 @@ function useSend(view: SessionView): (text: string, files: SessionFile[]) => voi
 	};
 }
 
+/** Not again sooner than this, however fast somebody writes. */
+const PREPARE_EVERY_MS = 30_000;
+
+/** Have the engine ready when the message comes: once when the conversation is
+ *  opened here and can be seen, and when somebody writes after a break, by
+ *  when it may have stopped. Answers when somebody writes. */
+function usePrepare(
+	foot: RefObject<HTMLElement | null>,
+	id: string | null,
+	prepare: () => void
+): () => void {
+	const last = useRef(Number.NEGATIVE_INFINITY);
+	const now = useRef(prepare);
+	now.current = prepare;
+
+	useEffect(() => {
+		const el = foot.current;
+		if (!id || !el) return;
+		const ask = () => {
+			last.current = Date.now();
+			now.current();
+		};
+		if (typeof IntersectionObserver === 'undefined') {
+			ask();
+			return;
+		}
+		// Tabs behind others come back with the app: they wait to be looked at.
+		const seen = new IntersectionObserver((entries) => {
+			if (!entries.some((e) => e.isIntersecting)) return;
+			seen.disconnect();
+			ask();
+		});
+		seen.observe(el);
+		return () => seen.disconnect();
+	}, [foot, id]);
+
+	return () => {
+		if (Date.now() - last.current < PREPARE_EVERY_MS) return;
+		last.current = Date.now();
+		now.current();
+	};
+}
+
 export function Composer({ view, touch }: ComposerProps) {
 	const { session, state, capabilities, can, problem, actions } = view;
 	const foot = useRef<HTMLElement>(null);
@@ -154,6 +197,9 @@ export function Composer({ view, touch }: ComposerProps) {
 	const busy = state === 'running' || state === 'needs_you' || state === 'starting';
 	const connected = !problem && can !== null && session !== null;
 	const closed = closedBecause(view, touch);
+	const writing = usePrepare(foot, connected && !closed && session ? session.id : null, () => {
+		if (!busy) actions.prepare();
+	});
 
 	// A refused stop can be tried again; a new turn has its own.
 	const isStopping = busy && stopping !== null && stopping === view.turnStartedAt;
@@ -295,6 +341,7 @@ export function Composer({ view, touch }: ComposerProps) {
 				blocked={blocked}
 				blockedIcon={problem ? <WifiOff aria-hidden="true" /> : undefined}
 				keys={`Enter to ${busy ? 'queue' : 'send'}, Shift+Enter for a new line${busy ? `, ${mod}. to stop` : ''}`}
+				onWriting={writing}
 				onSend={send}
 			/>
 		) : (

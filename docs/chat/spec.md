@@ -77,7 +77,7 @@ starting -> idle <-> running <-> needs_you
 ```
 
 - **needs_you** covers approvals and questions.
-- **parked:** after 10 minutes idle the process is stopped. The next prompt resumes it.
+- **parked:** after 10 minutes idle the process is stopped. The next prompt resumes it, or somebody writing one does (§4.5).
 - **interrupted:** the server restarted, or the engine died, mid-turn. That turn is lost and the conversation is not. The view says so and offers to continue.
 
 Surviving a server restart in the middle of a turn is not in the first release. `chi-runner` survives a restart but builds its own command line and takes one prompt, so it can't host a live session as it stands.
@@ -139,6 +139,17 @@ Not built yet:
 - The same verbs in `iyke` and the MCP server.
 - Trimming a log at 20 MB or 30 days, and rebuilding one from Claude's transcript (`history`). A missing log says so in the conversation, and Claude still has the history.
 - Showing what was said in a terminal (§8). The conversation says that a stretch happened there.
+
+### 4.5 Starting ahead
+
+A terminal has Claude running before anybody writes. A conversation started it with the message, and again after every pause, and the person waited for all of it: finding Claude (inside WSL also a look at WSL's network, which takes seconds), starting it, and up to 2 seconds that `claude --print` gives its MCP servers before the first answer. Measured on Linux with one slow MCP server, the first text came after 2.2 seconds, and after 0.06 with Claude started ahead. So the host starts it when a message is likely, not only when it comes:
+
+- **`prepare`**, which a view sends once when it shows a conversation that can be written to, and when somebody writes after a break.
+- **`session_create` with `ahead`**, once somebody writes the first message of a new one. That conversation has no row and is in no list until a device opens it or the message comes. After 10 minutes without either it is removed.
+
+Starting ahead is never a reason for anything else to change. It takes a place only if one is free, writes no event, and doesn't move the conversation in the lists. It leaves out what can only be decided with a message: a shared key, and an account in a spending limit (or one where it isn't known yet whether there is a limit), except for the person's own sign-in. When it can't start, nobody is told: the message then says why. The process is parked like any other.
+
+Codex and OpenCode start with the message, as before (`Driver::starts_ahead`).
 
 ## 5. Drivers
 
@@ -357,6 +368,7 @@ The path stays `/ws/chat/:id`. The current messages are replaced outright, becau
 | `prompt` | `client_id`, `content[]` | `dispatch` |
 | `unqueue` | `client_id` | `dispatch` |
 | `release_queue` | | `dispatch` |
+| `prepare` (§4.5) | | `dispatch` |
 | `cancel` | | `dispatch` |
 | `answer_question` | `request_id`, `answers` | `dispatch` |
 | `set_model` | `model` | `dispatch` |
@@ -412,7 +424,7 @@ An unknown event shows as a collapsed "unsupported event" row. It is never dropp
 
 ### 6.5 Commands
 
-`session_create`, `session_models`, `session_get`, `session_list`, `session_rename`, `session_archive`, `session_delete` (§6.6), `session_events` (older pages), `session_search` (§6.7), `session_open_terminal`, `session_take_back`, `session_continue` (§8).
+`session_create` (`ahead`: §4.5), `session_models`, `session_get`, `session_list`, `session_rename`, `session_archive`, `session_delete` (§6.6), `session_events` (older pages), `session_search` (§6.7), `session_open_terminal`, `session_take_back`, `session_continue` (§8).
 
 Each one needs the registry entry, permission grant, access requirement, typed wrapper and parity check described in `CLAUDE.md`. Following "CLI, MCP and GUI are equals", `iyke` and the MCP server get the same verbs.
 

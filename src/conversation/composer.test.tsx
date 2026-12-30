@@ -43,6 +43,7 @@ const actions = () =>
 		unqueue: vi.fn(),
 		releaseQueue: vi.fn(),
 		stop: vi.fn(),
+		prepare: vi.fn(),
 		setModel: vi.fn(),
 		switchEngine: vi.fn(),
 		setMode: vi.fn(),
@@ -116,6 +117,53 @@ afterEach(() => {
 	cleanup();
 	clearDraft('s1');
 	localStorage.clear();
+});
+
+describe('getting ready', () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		vi.useRealTimers();
+	});
+
+	it('is asked for once it can be seen, and again when somebody writes after a break', () => {
+		vi.useFakeTimers();
+		let see: (seen: boolean) => void = () => {};
+		vi.stubGlobal(
+			'IntersectionObserver',
+			class {
+				constructor(tell: (e: { isIntersecting: boolean }[]) => void) {
+					see = (isIntersecting) => tell([{ isIntersecting }]);
+				}
+				observe() {}
+				disconnect() {}
+			}
+		);
+		const v = view();
+		show(v);
+		see(false);
+		expect(v.actions.prepare).not.toHaveBeenCalled();
+		see(true);
+		type('h');
+		type('he');
+		expect(v.actions.prepare).toHaveBeenCalledTimes(1);
+		vi.advanceTimersByTime(11 * 60_000);
+		expect(v.actions.prepare).toHaveBeenCalledTimes(1);
+		type('hel');
+		type('hell');
+		expect(v.actions.prepare).toHaveBeenCalledTimes(2);
+	});
+
+	it.each<[string, Partial<SessionView>]>([
+		['read only', { can: { send: false, set_mode: false, reason: 'view_only' } }],
+		['archived', { session: row({ archived_at: 1 }) }],
+		['in a terminal', { state: 'in_terminal' }],
+		['still opening', { session: null, can: null }],
+		['working', { state: 'running' }],
+	])('is not asked for where nothing can be sent, or it runs: %s', (_, over) => {
+		const v = view(over);
+		show(v);
+		expect(v.actions.prepare).not.toHaveBeenCalled();
+	});
 });
 
 describe('sending', () => {

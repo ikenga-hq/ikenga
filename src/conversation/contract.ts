@@ -190,6 +190,9 @@ export interface SessionActions {
 	unqueue(clientId: string): void;
 	releaseQueue(): void;
 	stop(): void;
+	/** Get the engine ready for a message that is likely to come. Never says
+	 *  that it couldn't: the message does. */
+	prepare(): void;
 	/** Through `permission_decide`, like every other approval. Rejects with a
 	 *  sentence to show: the card says it, not `refused`. */
 	decide(ask: Ask, allow: boolean): Promise<void>;

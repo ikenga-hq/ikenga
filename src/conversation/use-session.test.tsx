@@ -252,6 +252,22 @@ describe('useSession', () => {
 		expect(socket().sent.at(-1)).toEqual({ type: 'cancel' });
 	});
 
+	it('gets the engine ready where one may send, and says nothing when it can’t', () => {
+		const { view } = open();
+		act(() => view().actions.prepare());
+		act(() => socket().say(hello()));
+		act(() => view().actions.prepare());
+		expect(socket().sent.filter((m) => m.type === 'prepare')).toHaveLength(1);
+		act(() => socket().say({ type: 'error', re: 'prepare', code: 'invalid_request' }));
+		expect(view().refused).toBeNull();
+
+		const other = open();
+		const can = { send: false, set_mode: false, reason: 'view_only' };
+		act(() => socket().say(hello({ can })));
+		act(() => other.view().actions.prepare());
+		expect(socket().sent.some((m) => m.type === 'prepare')).toBe(false);
+	});
+
 	it('never keeps a message written while not connected', () => {
 		const { view } = open();
 		act(() => socket().say(hello()));

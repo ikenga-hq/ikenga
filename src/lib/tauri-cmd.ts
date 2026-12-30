@@ -5949,6 +5949,9 @@ export async function sessionCreate(opts: {
 	mode?: string;
 	/** Claude, Codex and OpenCode. Absent: the person's default. */
 	account?: AiAccount;
+	/** Its first message is being written: the engine starts now. It is in no
+	 *  list until it is opened or written to, and goes away if it never is. */
+	ahead?: boolean;
 }): Promise<SessionRow> {
 	return invoke<SessionRow>('session_create', { ...opts });
 }

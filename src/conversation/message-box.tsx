@@ -129,6 +129,8 @@ export interface MessageBoxProps {
 	blockedIcon?: ReactNode;
 	busy?: boolean;
 	keys?: ReactNode;
+	/** Something was written, so a message is likely to come. */
+	onWriting?: () => void;
 	onSend: (text: string, files: SessionFile[]) => void;
 }
 
@@ -292,6 +294,7 @@ export function MessageBox(props: MessageBoxProps) {
 					readOnly={busy}
 					onChange={(e) => {
 						setDraftText(draftId, e.target.value);
+						if (e.target.value.trim()) props.onWriting?.();
 						look(e.target);
 					}}
 					onSelect={(e) => look(e.currentTarget)}
