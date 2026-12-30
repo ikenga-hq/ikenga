@@ -1352,12 +1352,49 @@ async fn in_screen(b: &Bench, n: usize) {
     assert!(wait_for(|| async { b.lines("terminals").len() == n }).await);
 }
 
+/// The model is settled when it is made, the effort at each start, here and in a terminal.
+#[tokio::test]
+async fn claude_starts_as_the_person_set() {
+    let b = Bench::new();
+    let set = |engines: Value| {
+        let file = crate::server::shared::settings::scope::personal_path(&b.work);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, json!({ "engines": engines }).to_string()).unwrap();
+    };
+    set(json!({ "claudeModel": "opus", "claudeEffort": "high",
+                "claudeConversationMode": "bypassPermissions" }));
+    let (host, _pty) = b.host_with_terminals();
+    let s = spoken(&host).await;
+    let opus = crate::server::shared::model_catalog::find_model("opus").unwrap();
+    let start = b.lines("starts")[0].clone();
+    assert!(start.contains(&format!("--model {}", opus.id)), "{start}");
+    assert!(start.contains("--effort high"), "{start}");
+    // The mode is for the screen to offer: whoever names none asks first.
+    assert_eq!(s.status.borrow().session.mode, "default");
+
+    // A model that was chosen stays chosen, whatever is usual.
+    let mut chosen = new_session();
+    chosen.model = Some("haiku".into());
+    let other = host.create(chosen).await.unwrap();
+    assert_eq!(
+        other.status.borrow().session.model.as_deref(),
+        Some("haiku")
+    );
+
+    set(json!({ "claudeModel": "haiku", "claudeEffort": "low" }));
+    open(&s).await;
+    in_screen(&b, 1).await;
+    let there = b.lines("terminals")[0].clone();
+    assert!(there.contains(&format!("--model {}", opus.id)), "{there}");
+    assert!(there.contains("--effort low"), "{there}");
+}
+
 #[tokio::test]
 async fn a_conversation_goes_to_a_terminal_and_comes_back() {
     let b = Bench::new();
     let (host, pty) = b.host_with_terminals();
     let s = spoken(&host).await;
-    assert!(s.capabilities.open_in_terminal);
+    assert!(s.status.borrow().capabilities.open_in_terminal);
     s.set_mode("plan").await.unwrap();
     let ours = b.pid();
 
@@ -1502,7 +1539,7 @@ async fn a_terminal_is_refused_when_it_would_not_help() {
     // A host that has no terminals doesn't offer any.
     let host = Bench::new();
     let s = spoken(&host.host(quick())).await;
-    assert!(!s.capabilities.open_in_terminal);
+    assert!(!s.status.borrow().capabilities.open_in_terminal);
     assert_eq!(
         code(s.open_terminal(who("desk"), 24, 80).await),
         "unsupported"
@@ -2072,4 +2109,528 @@ mod spent {
         assert_eq!(limit_notices(&s), 1, "said once");
         host.shutdown().await;
     }
+
+    /// Every engine of a conversation spends the same person's money, and
+    /// each one's count is its own. What was spent before a switch still
+    /// counts, for the agent whose conversation it is.
+    #[tokio::test]
+    async fn the_limit_holds_over_a_change_of_engine() {
+        let b = Bench::new();
+        let (store, spending, host) = kept(&b, Billing::Key).await;
+        let host = with_second(host);
+        person_limit(&store, 0.45).await;
+        let s = host.create(new_session()).await.unwrap();
+        says(&s, "a", "one").await;
+        // The agent is known by what Claude calls the conversation.
+        let claude = s.status.borrow().session.external_id.clone().unwrap();
+        let pool = b.db.ensure_pool().await.unwrap();
+        sqlx::query(
+            "INSERT INTO iyke_seats \
+             (id, project_id, name, engine_id, external_id, created_at, last_active_at) \
+             VALUES ('seat', 'p', 'wren', 'claude-code', ?, 0, 0)",
+        )
+        .bind(&claude)
+        .execute(&pool)
+        .await
+        .unwrap();
+        says(&s, "b", "two").await;
+        switch(&s, "codex").await;
+        says(&s, "c", "three").await;
+        says(&s, "d", "four").await;
+        spent_is(&store, 0.4).await;
+
+        // Claude has what is left, and not what it had before.
+        switch(&s, "claude-code").await;
+        says(&s, "e", "five").await;
+        let start = b.lines("starts").pop().unwrap();
+        assert!(start.contains(&format!("--resume {claude}")), "{start}");
+        assert!(start.contains("--max-budget-usd 0.0450"), "{start}");
+        spent_is(&store, 0.5).await;
+        let of_agent = || async {
+            let agents = spent(&store).await["agents"].clone();
+            let agents = agents.as_array().unwrap().clone();
+            agents.into_iter().find(|a| a["name"] == "wren").unwrap()
+        };
+        assert_eq!(of_agent().await["spent_usd"], 0.4, "all but the first");
+
+        assert_eq!(prompt(&s, "f", "six").await, Ok(PromptOutcome::Queued));
+        assert_eq!(held(&s), Some("spending_limit"));
+        let id = s.id.clone();
+        host.shutdown().await;
+        drop((s, host));
+        let host = with_second(b.host(quick()).spending(Some(spending)));
+        let s = host.get(&id).await.unwrap();
+        assert_eq!(held(&s), Some("spending_limit"));
+        assert_eq!(b.lines("starts").len(), 3);
+
+        // The other engine has no amount it can be held to: what waits goes
+        // to it, and counts.
+        switch(&s, "codex").await;
+        spent_is(&store, 0.6).await;
+        reaches(&s, LiveState::Idle).await;
+        assert_eq!(held(&s), None);
+        let e = events(&s);
+        let total = of_type(&e, "turn_ended").pop().unwrap()["cost_total_usd"].clone();
+        assert!((total.as_f64().unwrap() - 0.6).abs() < 1e-9, "{total}");
+        assert_eq!(of_agent().await["spent_usd"], 0.5);
+
+        // Back with Claude, nothing starts until more is allowed.
+        switch(&s, "claude-code").await;
+        assert_eq!(prompt(&s, "g", "seven").await, Ok(PromptOutcome::Queued));
+        assert_eq!(held(&s), Some("spending_limit"));
+        assert_eq!(b.lines("starts").len(), 4);
+        person_limit(&store, 5.0).await;
+        let ok = wait_for(|| async { of_type(&events(&s), "turn_ended").len() == 7 }).await;
+        assert!(ok, "{:?}", s.status.borrow());
+        host.shutdown().await;
+    }
+
+    /// One person pays with a key for one engine, and with a sign-in of
+    /// their own for another.
+    #[tokio::test]
+    async fn who_pays_is_asked_again_after_a_change_of_engine() {
+        let b = Bench::new();
+        let (store, spending, host) = kept(&b, Billing::OwnSignIn).await;
+        let host = with_second(host);
+        person_limit(&store, 5.0).await;
+        let s = host.create(new_session()).await.unwrap();
+        says(&s, "a", "one").await;
+        switch(&s, "codex").await;
+        says(&s, "b", "two").await;
+        spent_is(&store, 0.1).await;
+        assert_eq!(spent(&store).await["own_sign_in_usd"], 0.1);
+        spending.now_paid_by(Billing::Key);
+        switch(&s, "claude-code").await;
+        says(&s, "c", "three").await;
+        let start = b.lines("starts").pop().unwrap();
+        assert!(start.contains("--max-budget-usd"), "{start}");
+        host.shutdown().await;
+    }
+
+    /// The model a person set for every start changes nothing about what may
+    /// be spent.
+    #[tokio::test]
+    async fn the_usual_model_starts_within_the_limit() {
+        let b = Bench::new();
+        let file = crate::server::shared::settings::scope::personal_path(&b.work);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let usual = json!({ "engines": { "claudeModel": "opus", "claudeEffort": "high" } });
+        std::fs::write(file, usual.to_string()).unwrap();
+        let (store, _spending, host) = kept(&b, Billing::Key).await;
+        person_limit(&store, 0.1).await;
+        let s = host.create(new_session()).await.unwrap();
+        says(&s, "a", "one").await;
+        let start = b.lines("starts").pop().unwrap();
+        for part in [
+            "--model claude-opus",
+            "--effort high",
+            "--max-budget-usd 0.0900",
+        ] {
+            assert!(start.contains(part), "{part}: {start}");
+        }
+        spent_is(&store, 0.1).await;
+        assert_eq!(prompt(&s, "b", "two").await, Ok(PromptOutcome::Queued));
+        assert_eq!(held(&s), Some("spending_limit"));
+        host.shutdown().await;
+    }
+}
+
+// ─── going on with another engine ───────────────────────────────────────────
+
+/// A second engine that works like the first, so that what is tried is the
+/// switch and not another wire format.
+struct Second;
+
+impl Driver for Second {
+    fn name(&self) -> &'static str {
+        "Codex"
+    }
+
+    fn capabilities(&self) -> DriverCaps {
+        claude::ClaudeDriver.capabilities()
+    }
+
+    fn provider(&self, _model: Option<&str>) -> String {
+        "openai".into()
+    }
+
+    fn start<'a>(
+        &'a self,
+        env: &'a ChiEnv,
+        spec: driver::StartSpec,
+        out: driver::EventSink,
+    ) -> futures_util::future::BoxFuture<'a, Result<Box<dyn driver::LiveEngine>, String>> {
+        claude::ClaudeDriver.start(env, spec, out)
+    }
+
+    fn end_leftover(&self, pid: u32) -> futures_util::future::BoxFuture<'_, ()> {
+        let ended = async move { claude::ClaudeDriver.end_leftover(pid).await };
+        Box::pin(ended)
+    }
+
+    fn holders(
+        &self,
+        _procs: &terminal::Procs,
+        _env: &ChiEnv,
+        _external_id: &str,
+    ) -> std::collections::HashSet<u32> {
+        Default::default()
+    }
+}
+
+fn with_second(mut host: SessionHost) -> SessionHost {
+    let shared = Arc::get_mut(&mut host.shared).expect("not in use yet");
+    shared.drivers.insert("codex", Arc::new(Second));
+    host
+}
+
+impl Bench {
+    /// The text of every message an engine was sent.
+    fn told(&self) -> Vec<String> {
+        let lines = self.lines("input");
+        let sent = lines.iter().filter_map(|l| {
+            let v: Value = serde_json::from_str(l).ok()?;
+            (v["type"] == "user").then(|| v["message"]["content"].to_string())
+        });
+        sent.collect()
+    }
+}
+
+async fn switch(s: &SessionHandle, engine: &str) {
+    s.switch_engine(engine, None, who("desk")).await.unwrap();
+    assert_eq!(s.status.borrow().session.engine_id, engine);
+}
+
+async fn says(s: &SessionHandle, id: &str, text: &str) {
+    prompt(s, id, text).await.unwrap();
+    let done = || async {
+        let e = events(s);
+        let mine = e.iter().position(|e| e["client_id"] == id);
+        mine.is_some_and(|at| e[at..].iter().any(|e| e["type"] == "turn_ended"))
+    };
+    assert!(wait_for(done).await);
+    reaches(s, LiveState::Idle).await;
+}
+
+#[tokio::test]
+async fn another_engine_is_told_what_was_said_once_and_the_first_only_what_it_missed() {
+    let b = Bench::new();
+    let host = with_second(b.host(quick()));
+    let s = host.create(new_session()).await.unwrap();
+    says(&s, "a", "Look at the walrus").await;
+    let claude = s.status.borrow().session.external_id.clone().unwrap();
+    let pid = b.pid();
+
+    switch(&s, "codex").await;
+    assert!(!alive(pid), "never two engines on one conversation");
+    assert_eq!(b.lines("starts").len(), 1, "a switch starts nothing");
+    assert_eq!(s.status.borrow().session.external_id, None);
+
+    says(&s, "b", "And the heron").await;
+    let told = b.told();
+    assert!(told[1].contains("<earlier_conversation>"), "{}", told[1]);
+    assert!(told[1].contains("Look at the walrus"));
+    assert!(told[1].contains("Claude:") && told[1].contains("Hello there."));
+    assert!(!b.lines("starts")[1].contains("--resume"), "one of its own");
+    says(&s, "c", "And the otter").await;
+    assert!(!b.told()[2].contains("earlier_conversation"), "only once");
+    let codex = s.status.borrow().session.external_id.clone().unwrap();
+
+    switch(&s, "claude-code").await;
+    says(&s, "d", "Now the badger").await;
+    assert!(b.lines("starts")[2].contains(&format!("--resume {claude}")));
+    let told = b.told();
+    assert!(told[3].contains("And the heron") && told[3].contains("And the otter"));
+    assert!(told[3].contains("Codex:"));
+    assert!(!told[3].contains("walrus"), "it knows that: {}", told[3]);
+    switch(&s, "codex").await;
+    says(&s, "e", "Last, the newt").await;
+    assert!(b.lines("starts")[3].contains(&format!("--resume {codex}")));
+    assert!(b.told()[4].contains("badger") && !b.told()[4].contains("otter"));
+
+    // The log keeps what the person wrote, and who answered.
+    let e = events(&s);
+    let sent = of_type(&e, "user_message");
+    assert_eq!(sent[1]["content"][0]["text"], "And the heron");
+    let told: Vec<bool> = sent.iter().map(|m| m["told"] == true).collect();
+    assert_eq!(told, [false, true, false, true, true]);
+    let by: Vec<_> = of_type(&e, "turn_started")
+        .iter()
+        .map(|t| t["engine"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        by,
+        ["claude-code", "codex", "codex", "claude-code", "codex"]
+    );
+    let change = of_type(&e, "engine_changed")[0];
+    assert_eq!(change["name"], "Codex");
+    assert_eq!(change["previous"]["engine"], "claude-code");
+    assert_eq!(change["carried"], json!({ "messages": 2, "left_out": 0 }));
+    assert_eq!(change["by"]["name"], "desk");
+}
+
+#[tokio::test]
+async fn each_engine_counts_its_own_cost_and_the_conversation_all_of_it() {
+    let b = Bench::new();
+    let host = with_second(b.host(quick()));
+    let s = host.create(new_session()).await.unwrap();
+    // The stub counts 0.1, 0.2 … for as long as one process lives.
+    says(&s, "a", "one").await;
+    says(&s, "b", "two").await;
+    switch(&s, "codex").await;
+    says(&s, "c", "three").await;
+    says(&s, "d", "four").await;
+    let e = events(&s);
+    let ends = of_type(&e, "turn_ended");
+    let near = |v: &Value, want: f64| (v.as_f64().unwrap() - want).abs() < 1e-9;
+    assert!(ends.iter().all(|t| near(&t["cost_usd"], 0.1)), "{ends:?}");
+    assert!(ends[1]["cost_engine_usd"].is_null());
+    assert!(near(&ends[2]["cost_total_usd"], 0.3) && near(&ends[2]["cost_engine_usd"], 0.1));
+    assert!(near(&ends[3]["cost_total_usd"], 0.4) && near(&ends[3]["cost_engine_usd"], 0.2));
+
+    // And the same after a restart.
+    let id = s.id.clone();
+    host.shutdown().await;
+    drop((s, host));
+    let host = with_second(b.host(quick()));
+    let s = host.get(&id).await.unwrap();
+    says(&s, "e", "five").await;
+    let e = events(&s);
+    // A new process of the stub starts counting again, which is the total.
+    let end = of_type(&e, "turn_ended").pop().unwrap();
+    assert!(near(&end["cost_usd"], 0.1) && near(&end["cost_total_usd"], 0.5));
+}
+
+#[tokio::test]
+async fn a_switch_waits_for_nobody_and_never_loosens_the_mode() {
+    let b = Bench::new();
+    let host = with_second(b.host(quick()));
+    let s = host.create(new_session()).await.unwrap();
+    let to = |engine: &'static str| s.switch_engine(engine, None, who("desk"));
+    assert_eq!(code(to("nonsense").await), "unsupported_engine");
+    prompt(&s, "a", "ask").await.unwrap();
+    reaches(&s, LiveState::NeedsYou).await;
+    assert_eq!(code(to("codex").await), "busy");
+    assert_eq!(s.status.borrow().session.engine_id, "claude-code");
+    s.cancel().await.unwrap();
+    reaches(&s, LiveState::Idle).await;
+    s.archive(true).await.unwrap();
+    assert_eq!(code(to("codex").await), "archived");
+    s.archive(false).await.unwrap();
+
+    let mode = || s.status.borrow().session.mode.clone();
+    for (before, after) in [
+        ("bypassPermissions", "default"),
+        ("autoReview", "default"),
+        ("plan", "plan"),
+        ("auto", "auto"),
+    ] {
+        let other = match s.status.borrow().session.engine_id.as_str() {
+            "codex" => "claude-code",
+            _ => "codex",
+        };
+        s.set_mode(before).await.unwrap();
+        to(other).await.unwrap();
+        assert_eq!(mode(), after, "from {before}");
+    }
+    let e = events(&s);
+    let said: Vec<bool> = of_type(&e, "engine_changed")
+        .iter()
+        .map(|c| c["message"].as_str().unwrap().contains("asks first"))
+        .collect();
+    assert_eq!(said, [true, true, false, false]);
+}
+
+#[tokio::test]
+async fn a_restart_between_the_switch_and_the_message_loses_nothing() {
+    let b = Bench::new();
+    let host = with_second(b.host(quick()));
+    let s = host.create(new_session()).await.unwrap();
+    let id = s.id.clone();
+    says(&s, "a", "Look at the walrus").await;
+    let claude = s.status.borrow().session.external_id.clone().unwrap();
+    switch(&s, "codex").await;
+    host.shutdown().await;
+    drop((s, host));
+
+    // The switch was logged, and the row never heard of it.
+    let pool = b.db.ensure_pool().await.unwrap();
+    sqlx::query("UPDATE chi_cache SET engine_id = 'claude-code', external_id = ? WHERE run_id = ?")
+        .bind(&claude)
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let host = with_second(b.host(quick()));
+    let s = host.get(&id).await.unwrap();
+    assert_eq!(s.status.borrow().session.engine_id, "codex");
+    assert_eq!(s.status.borrow().session.external_id, None);
+    says(&s, "b", "And the heron").await;
+    assert!(b.told()[1].contains("walrus"));
+    host.shutdown().await;
+    drop((s, host));
+
+    let host = with_second(b.host(quick()));
+    let s = host.get(&id).await.unwrap();
+    says(&s, "c", "And the otter").await;
+    assert!(!b.told()[2].contains("walrus"), "it has been told");
+    switch(&s, "claude-code").await;
+    says(&s, "d", "Now the badger").await;
+    let start = b.lines("starts").pop().unwrap();
+    assert!(start.contains(&format!("--resume {claude}")), "{start}");
+    assert!(b.told()[3].contains("heron") && !b.told()[3].contains("walrus"));
+}
+
+/// The usual model is for where none is chosen. A conversation that goes to
+/// another engine and back, or is opened again, goes on with its own.
+#[tokio::test]
+async fn a_switched_conversation_keeps_its_model_whatever_is_usual() {
+    let b = Bench::new();
+    let usual = |model: &str| {
+        let file = crate::server::shared::settings::scope::personal_path(&b.work);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            file,
+            json!({ "engines": { "claudeModel": model } }).to_string(),
+        )
+        .unwrap();
+    };
+    let full = |alias: &str| {
+        let known = crate::server::shared::model_catalog::find_model(alias);
+        known.unwrap().id.clone()
+    };
+    let (opus, sonnet) = (full("opus"), full("sonnet"));
+    let started = |model: &str| {
+        let start = b.lines("starts").pop().unwrap();
+        assert!(start.contains(&format!("--model {model}")), "{start}");
+    };
+    usual("opus");
+    let host = with_second(b.host(quick()));
+    let mut new = new_session();
+    new.engine_id = "codex".into();
+    let s = host.create(new).await.unwrap();
+    let id = s.id.clone();
+    let model = |s: &SessionHandle| s.status.borrow().session.model.clone();
+    assert_eq!(model(&s), None, "that is for Claude alone");
+    says(&s, "a", "Look at the walrus").await;
+    // The first time that Claude has it, and nobody named a model.
+    switch(&s, "claude-code").await;
+    assert_eq!(model(&s), Some(opus));
+    says(&s, "b", "And the heron").await;
+
+    let to = Some(sonnet.as_str());
+    s.set_model(&sonnet).await.unwrap();
+    says(&s, "c", "And the otter").await;
+    usual("haiku");
+    switch(&s, "codex").await;
+    assert_eq!(model(&s), None);
+    says(&s, "d", "And the newt").await;
+    host.shutdown().await;
+    drop((s, host));
+
+    let host = with_second(b.host(quick()));
+    let s = host.get(&id).await.unwrap();
+    switch(&s, "claude-code").await;
+    assert_eq!(model(&s).as_deref(), to);
+    says(&s, "e", "And the badger").await;
+    started(&sonnet);
+    host.shutdown().await;
+    drop((s, host));
+
+    let host = with_second(b.host(quick()));
+    let s = host.get(&id).await.unwrap();
+    assert_eq!(model(&s).as_deref(), to);
+    says(&s, "f", "And the mole").await;
+    started(&sonnet);
+}
+
+/// What Claude keeps from before the switch is this conversation's, so it is no
+/// session of its own in the lists, unless somebody goes on with it elsewhere.
+#[tokio::test]
+async fn claudes_record_is_not_listed_besides_once_another_engine_goes_on() {
+    let b = Bench::new();
+    let host = with_second(b.host(quick()));
+    let s = host.create(new_session()).await.unwrap();
+    says(&s, "a", "Look at the walrus").await;
+    let claude = s.status.borrow().session.external_id.clone().unwrap();
+    let hidden = |id: &str, later: i64| {
+        let at = chrono::Utc::now() + chrono::Duration::seconds(later);
+        let left = store::DeletedClaude::read(&b.root.join("chi-cache"));
+        left.hides(id, Some(&at.to_rfc3339()))
+    };
+    assert!(!hidden(&claude, 0), "Claude has it");
+    switch(&s, "codex").await;
+    assert!(hidden(&claude, 0));
+    assert!(!hidden(&claude, 60), "somebody went on with it");
+    says(&s, "b", "And the heron").await;
+    let codex = s.status.borrow().session.external_id.clone().unwrap();
+
+    // Claude has it again, and the row says so. Only Claude's are noted.
+    switch(&s, "claude-code").await;
+    assert_eq!(s.status.borrow().session.external_id, Some(claude));
+    assert!(!hidden(&codex, 0));
+}
+
+/// It died before it said a word: the next message tells it again.
+#[tokio::test]
+async fn an_engine_that_never_answered_is_told_again() {
+    let b = Bench::new();
+    let host = with_second(b.host(quick()));
+    let s = host.create(new_session()).await.unwrap();
+    says(&s, "a", "Look at the walrus").await;
+    switch(&s, "codex").await;
+    prompt(&s, "b", "/compact").await.unwrap();
+    let n = || async { of_type(&events(&s), "turn_ended").len() == 2 };
+    assert!(wait_for(n).await);
+    assert!(!b.told()[1].contains("walrus"), "a command stands first");
+    reaches(&s, LiveState::Idle).await;
+    says(&s, "c", "And the heron").await;
+    assert!(b.told()[2].contains("walrus"));
+}
+
+#[tokio::test]
+async fn a_terminal_waits_until_the_engine_knows_what_happened() {
+    let b = Bench::new();
+    let (host, _pty) = b.host_with_terminals();
+    let host = with_second(host);
+    let s = spoken(&host).await;
+    switch(&s, "codex").await;
+    says(&s, "b", "And the heron").await;
+    switch(&s, "claude-code").await;
+    let opened = s.open_terminal(who("desk"), 24, 80).await;
+    let why = opened.unwrap_err();
+    assert_eq!(why.code, "nothing_to_resume");
+    assert!(why.message.contains("what happened since"), "{why:?}");
+    says(&s, "c", "And the otter").await;
+    open(&s).await;
+    assert_eq!(
+        code(s.switch_engine("codex", None, who("desk")).await),
+        "in_terminal"
+    );
+}
+
+/// The ids another process could resume from stay here, and Claude's isn't
+/// listed again after the conversation was deleted from Codex's hands.
+#[tokio::test]
+async fn what_is_kept_of_an_engine_is_shown_to_nobody_and_forgotten_with_it() {
+    let b = Bench::new();
+    let host = with_second(b.host(quick()));
+    let s = spoken(&host).await;
+    let claude = s.status.borrow().session.external_id.clone().unwrap();
+    switch(&s, "codex").await;
+    let logged = s.log.read_after(0, 1000).unwrap();
+    let change = logged
+        .into_iter()
+        .find(|l| l.event["type"] == "engine_changed")
+        .unwrap();
+    assert_eq!(change.event["kept"]["external_id"], claude);
+    let shown = socket::event_message(None, change).to_string();
+    assert!(
+        !shown.contains(&claude) && !shown.contains("kept"),
+        "{shown}"
+    );
+
+    host.delete(&s.id).await.unwrap();
+    let note = b.root.join("chi-cache").join(store::DELETED);
+    assert!(std::fs::read_to_string(note).unwrap().starts_with(&claude));
 }

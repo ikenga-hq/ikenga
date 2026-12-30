@@ -24,8 +24,10 @@ import { cn } from '@/components/ui/utils';
 import { defaultModelForRole, findModel } from '@/lib/model-catalog';
 import { personOnly } from '@/lib/person-only';
 import { byProvider, modelName, useEngineModels } from './engine-models';
+import { companyOf, ENGINES, useEngines, whyNot } from './engines';
 import { loosens, MODES, modeName, SKIP } from './modes';
 import { Btn, engineName } from './parts';
+import { type Choice, ConfirmSwitch, OtherEngine } from './switch-engine';
 import { useSheet } from './use-sheet';
 
 const ORDER = Object.keys(MODES);
@@ -40,6 +42,7 @@ export function EngineMenu({
 	modes,
 	modeBlocked,
 	onMode,
+	others,
 	touch,
 	disabled,
 }: {
@@ -55,11 +58,22 @@ export function EngineMenu({
 	/** Why this person can't choose a mode, or `null`. */
 	modeBlocked: (mode: string) => string | null;
 	onMode: (mode: string) => void;
+	/** In a conversation: going on with another engine. */
+	others?: {
+		onEngine: (engine: string, model: string | null) => void;
+		/** Why not now, or `null`. */
+		blocked: string | null;
+		/** Nothing has been said, so nothing would be passed on. */
+		fresh: boolean;
+	};
 	touch: boolean;
 	disabled: boolean;
 }) {
 	const sheet = useSheet(touch);
 	const [asking, setAsking] = useState(false);
+	const [choice, setChoice] = useState<Choice | null>(null);
+	const [unfolded, setUnfolded] = useState<string | null>(null);
+	const engines = useEngines(sheet.open && !!others && !others.blocked);
 	const claude = engine === 'claude-code';
 	const known = useEngineModels(engine, cwd, sheet.open && canSetModel);
 	const listed = canSetModel ? known.models : [];
@@ -68,7 +82,7 @@ export function EngineMenu({
 	const models = using && listed.length && !listed.includes(using) ? [using, ...listed] : listed;
 	const note = canSetModel ? known.note : null;
 	const offered = [...modes].sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));
-	if (!canSetModel && offered.length === 0) return null;
+	if (!canSetModel && offered.length === 0 && !others) return null;
 
 	// Another engine's default is its own affair: it isn't named until chosen.
 	const current = canSetModel ? (using ? modelName(using) : 'Default model') : null;
@@ -78,12 +92,25 @@ export function EngineMenu({
 		if (m === SKIP) setAsking(true);
 		else onMode(m);
 	};
+	const take = (c: Choice) => {
+		setChoice(null);
+		if (c.engine !== engine) others?.onEngine(c.engine, c.model);
+		else if (c.model) onModel(c.model);
+	};
+	/** A company that hasn't had this conversation gets it only once that has
+	 *  been said. */
+	const pick = (c: Choice) => {
+		const company = companyOf(c.engine, c.model);
+		const same = company !== null && company === companyOf(engine, using || null);
+		if (!others || others.fresh || same) take(c);
+		else setChoice(c);
+	};
 	// Its models come while the menu is open, and can be hundreds: the modes go
 	// above them, and nothing may move under the finger as they arrive.
 	const loads = canSetModel && !claude;
 	const modelPart = (
 		<>
-			{(models.length > 0 || note) && <DropdownMenuLabel>Model</DropdownMenuLabel>}
+			<DropdownMenuLabel>Model</DropdownMenuLabel>
 			{note && (
 				<p className="note" role="status">
 					{note}
@@ -92,7 +119,7 @@ export function EngineMenu({
 			{models.length > 0 && (
 				<DropdownMenuRadioGroup
 					value={using || ''}
-					onValueChange={(m) => m !== using && onModel(m)}
+					onValueChange={(m) => m !== using && pick({ engine, model: m })}
 				>
 					{byProvider(models).map(([provider, ids], _, all) => (
 						<Fragment key={provider}>
@@ -108,7 +135,7 @@ export function EngineMenu({
 			)}
 		</>
 	);
-	const modePart = offered.length > 0 && (
+	const modePart = (
 		<>
 			<DropdownMenuLabel>Mode</DropdownMenuLabel>
 			<DropdownMenuRadioGroup value={mode} onValueChange={choose}>
@@ -133,9 +160,49 @@ export function EngineMenu({
 			</DropdownMenuRadioGroup>
 		</>
 	);
+	const otherPart = others && (
+		<>
+			<DropdownMenuLabel>Continue with another engine</DropdownMenuLabel>
+			{Object.keys(ENGINES)
+				.filter((id) => id !== engine)
+				.map((id) => (
+					<OtherEngine
+						key={id}
+						engine={id}
+						cwd={cwd}
+						blocked={
+							others.blocked ??
+							(engines.found
+								? whyNot(id, engines.found)
+								: engines.failed
+									? 'Couldn’t check whether it is here. Open this menu again.'
+									: null)
+						}
+						checking={!engines.found}
+						open={unfolded === id}
+						onOpen={(open) => setUnfolded(open ? id : null)}
+						onChoose={pick}
+					/>
+				))}
+		</>
+	);
+	const parts = [
+		(models.length > 0 || note) && modelPart,
+		otherPart,
+		offered.length > 0 && modePart,
+	].filter(Boolean);
+	if (loads) parts.reverse();
 	const name = engineName(engine);
 	return (
 		<>
+			<ConfirmSwitch
+				choice={choice}
+				from={engine}
+				mode={mode}
+				touch={touch}
+				onClose={() => setChoice(null)}
+				onConfirm={take}
+			/>
 			<Dialog open={asking} onOpenChange={setAsking}>
 				<DialogContent
 					className={cn('cvw-sure sm:max-w-md', touch && 'cvw-touch')}
@@ -171,12 +238,11 @@ export function EngineMenu({
 					<Btn
 						look="ghost"
 						className={cn('cvw-engine', mode === SKIP && 'skips')}
-						aria-label={[
-							current && (using ? `Model ${current}` : current),
-							inMode && `mode ${inMode}`,
-						]
-							.filter(Boolean)
-							.join(', ')}
+						aria-label={
+							[current && (using ? `Model ${current}` : current), inMode && `mode ${inMode}`]
+								.filter(Boolean)
+								.join(', ') || 'Continue with another engine'
+						}
 					>
 						{mode === SKIP ? (
 							<ShieldOff aria-hidden="true" />
@@ -192,9 +258,13 @@ export function EngineMenu({
 					side="top"
 					align="start"
 				>
-					{loads ? modePart : modelPart}
-					{(models.length > 0 || note) && offered.length > 0 && <DropdownMenuSeparator />}
-					{loads ? modelPart : modePart}
+					{parts.map((part, i) => (
+						// biome-ignore lint/suspicious/noArrayIndexKey: they never change places
+						<Fragment key={i}>
+							{i > 0 && <DropdownMenuSeparator />}
+							{part}
+						</Fragment>
+					))}
 				</DropdownMenuContent>
 			</DropdownMenu>
 		</>
