@@ -184,6 +184,71 @@ describe('NewConversation', () => {
 		expect(getDraft(NEW).text).toBe('');
 	});
 
+	describe('while the first message is written', () => {
+		beforeEach(() => void vi.useFakeTimers({ shouldAdvanceTime: true }));
+		afterEach(() => void vi.useRealTimers());
+		const wait = (ms = 500) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+		it('gets Claude ready, once, and sends to that one', async () => {
+			const onCreated = await open({ projectId: 'p2' });
+			await wait();
+			expect(cmd.sessionCreate).not.toHaveBeenCalled();
+			write('F');
+			write('Fix it');
+			await wait();
+			await start();
+			expect(cmd.sessionCreate).toHaveBeenCalledTimes(1);
+			expect(cmd.sessionCreate.mock.calls[0][0]).toEqual({
+				engineId: 'claude-code',
+				mode: 'default',
+				projectId: 'p2',
+				cwd: '/w/docs',
+				ahead: true,
+			});
+			expect(wire.sent).toEqual([['s9', 'Fix it', []]]);
+			expect(onCreated).toHaveBeenCalledWith('s9');
+			cleanup();
+			expect(cmd.sessionDelete).not.toHaveBeenCalled();
+		});
+
+		it('takes it back for other settings, after a long break, and on leaving', async () => {
+			let made = 0;
+			cmd.sessionCreate.mockImplementation(async () => ({ id: `n${++made}` }));
+			await open({ projectId: 'p1' });
+			write('Fix it');
+			await wait();
+			fireEvent.change(select('Project'), { target: { value: 'p2' } });
+			await wait();
+			expect(cmd.sessionDelete.mock.calls).toEqual([['n1']]);
+			expect(cmd.sessionCreate.mock.calls[1][0].cwd).toBe('/w/docs');
+			await wait(10 * 60_000);
+			write('Fix it now');
+			await wait();
+			expect(cmd.sessionDelete.mock.calls).toEqual([['n1'], ['n2']]);
+			cleanup();
+			expect(cmd.sessionDelete.mock.calls).toEqual([['n1'], ['n2'], ['n3']]);
+			expect(made).toBe(3);
+		});
+
+		it('starts as ever when that didn’t work, and leaves other engines alone', async () => {
+			cmd.sessionCreate.mockRejectedValueOnce('session_create: internal: no');
+			const onCreated = await open();
+			write('Fix it');
+			await wait();
+			expect(screen.queryByRole('alert')).toBeNull();
+			await start();
+			expect(cmd.sessionCreate.mock.calls[1][0]).not.toHaveProperty('ahead');
+			expect(onCreated).toHaveBeenCalledWith('s9');
+			cleanup();
+			cmd.sessionCreate.mockClear();
+			await open();
+			fireEvent.change(select('Engine'), { target: { value: 'codex' } });
+			write('Fix it');
+			await wait();
+			expect(cmd.sessionCreate).not.toHaveBeenCalled();
+		});
+	});
+
 	it('keeps the message when it is refused, and does not create a second one', async () => {
 		wire.reply = { type: 'error', code: 'engine_missing', message: 'Claude didn’t start.' };
 		const onCreated = await open();

@@ -136,6 +136,7 @@ const NO_ACTIONS: SessionActions = {
 	unqueue: nothing,
 	releaseQueue: nothing,
 	stop: nothing,
+	prepare: nothing,
 	decide: never,
 	answer: nothing,
 	setModel: nothing,

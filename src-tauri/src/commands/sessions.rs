@@ -102,7 +102,8 @@ async fn may_loosen(host: &dyn HostSide) -> Result<(), HostError> {
 
 // ─── the verbs ──────────────────────────────────────────────────────────────
 
-/// Starts no engine: the first prompt does.
+/// Starts no engine: the first prompt does. `ahead`: that is being written
+/// (`SessionHost::create_ahead`).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn session_create(
@@ -116,6 +117,7 @@ pub async fn session_create(
     model: Option<String>,
     mode: Option<String>,
     account: Option<String>,
+    ahead: Option<bool>,
 ) -> Result<SessionRow, String> {
     let account = Account::option(account.as_deref())
         .map_err(|e| format!("session_create: invalid_request: {e}"))?;
@@ -130,7 +132,7 @@ pub async fn session_create(
     };
     said(
         "session_create",
-        create(&host, &settings, &host_side(&app), new).await,
+        create(&host, &settings, &host_side(&app), new, ahead == Some(true)).await,
     )
 }
 
@@ -139,12 +141,17 @@ async fn create(
     settings: &SettingsManager,
     side: &dyn HostSide,
     new: NewSession,
+    ahead: bool,
 ) -> Result<SessionRow, HostError> {
     session_host::require_enabled(settings)?;
     if new.loosens_approvals() {
         may_loosen(side).await?;
     }
-    let session = host.create(new).await?;
+    let session = if ahead {
+        host.create_ahead(new).await?
+    } else {
+        host.create(new).await?
+    };
     let row = session.status.borrow().session.clone();
     Ok(row)
 }

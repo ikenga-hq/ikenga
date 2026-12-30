@@ -112,7 +112,9 @@ export interface StartOptions {
 	account: AiAccount | null;
 }
 
-export async function create(o: StartOptions): Promise<string> {
+/** `ahead`: its first message is still being written. The engine gets ready
+ *  meanwhile, and it is in no list yet. */
+export async function create(o: StartOptions, ahead = false): Promise<string> {
 	const session = await sessionCreate({
 		engineId: o.engineId,
 		mode: o.mode,
@@ -120,6 +122,7 @@ export async function create(o: StartOptions): Promise<string> {
 		...(o.cwd ? { cwd: o.cwd } : {}),
 		...(o.model ? { model: o.model } : {}),
 		...(o.account ? { account: o.account } : {}),
+		...(ahead ? { ahead } : {}),
 	});
 	return session.id;
 }

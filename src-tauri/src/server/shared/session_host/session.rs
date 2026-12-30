@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::claude_start;
@@ -32,9 +33,7 @@ use crate::server::shared::ai_account::{self, Account, SharedRun};
 use crate::server::shared::chi_exec::{self, now_iso};
 use crate::server::shared::chi_runner;
 use crate::server::shared::service_access::{GithubPass, ServiceRun};
-use crate::server::shared::spending::{
-    self, Agent, Allowance, Amount, Billing, Cost, LIMIT_CODE, NOT_COUNTED,
-};
+use crate::server::shared::spending::{self, Agent, Allowance, Amount, Billing, Cost, LIMIT_CODE, NOT_COUNTED, Spending};
 
 type Reply<T> = oneshot::Sender<Result<T, HostError>>;
 
@@ -109,6 +108,10 @@ pub(super) enum Command {
     },
     /// Another session needs this one's place.
     Park,
+    /// Get the engine ready for a message that is likely to come.
+    Prepare,
+    /// A device has it open, so it belongs in the lists.
+    List,
     OpenTerminal {
         by: Actor,
         rows: u16,
@@ -182,6 +185,32 @@ struct Open {
     questions: Value,
 }
 
+/// A conversation that has no row yet: its first message is being written.
+pub(super) struct Unlisted {
+    output: String,
+    /// When it goes away if nothing comes.
+    until: Instant,
+}
+
+impl Unlisted {
+    pub fn new(output: String, limits: &super::Limits) -> Self {
+        Self {
+            output,
+            until: Instant::now() + limits.park_after,
+        }
+    }
+}
+
+type Started = Result<Box<dyn LiveEngine>, String>;
+
+/// Resolves once the engine that was started ahead is there, or isn't.
+async fn started(ahead: &mut Option<JoinHandle<Started>>) -> Started {
+    match ahead {
+        Some(task) => task.await.unwrap_or_else(|e| Err(e.to_string())),
+        None => std::future::pending().await,
+    }
+}
+
 /// The terminal that has the conversation. While this is set, the host runs
 /// no engine of its own (docs/chat/spec.md §8).
 struct Handed {
@@ -252,6 +281,12 @@ struct Session {
     me: mpsc::WeakUnboundedSender<Command>,
 
     engine: Option<Box<dyn LiveEngine>>,
+    /// One that is starting before anybody has asked it anything. Never
+    /// beside `engine`.
+    ahead: Option<JoinHandle<Started>>,
+    unlisted: Option<Unlisted>,
+    /// Its time as an unlisted one is over, and it was removed.
+    gone: bool,
     generation: u64,
     events_tx: mpsc::Sender<(u64, DriverEvent)>,
     events: mpsc::Receiver<(u64, DriverEvent)>,
@@ -337,6 +372,7 @@ fn shares(engines: &Engines, now: &str) -> Vec<String> {
 pub(super) async fn open(
     shared: Arc<Shared>,
     mut row: SessionRow,
+    unlisted: Option<Unlisted>,
 ) -> Result<Arc<SessionHandle>, String> {
     let stored = row.clone();
     shared.env.ensure_cache_dir()?;
@@ -402,6 +438,9 @@ pub(super) async fn open(
         devices,
         me: tx.downgrade(),
         engine: None,
+        ahead: None,
+        unlisted,
+        gone: false,
         generation: 0,
         events_tx,
         events,
@@ -623,10 +662,17 @@ impl Session {
                         self.engine_event(event).await;
                     }
                 }
+                engine = started(&mut self.ahead), if self.ahead.is_some() => {
+                    self.ahead = None;
+                    self.is_ready(engine).await;
+                }
                 _ = moved(&mut self.spending_moved), if self.held == Some(End::Limit) => {
                     self.try_again = Some(Instant::now());
                 }
                 _ = timer => self.on_timer().await,
+            }
+            if self.gone {
+                return;
             }
             self.look_at_limit();
             if let Some(e) = self.log_error.take() {
@@ -652,6 +698,7 @@ impl Session {
                 .map(|t| t + limits.park_after),
             self.terminal.as_ref().and_then(|t| t.look),
             self.try_again,
+            self.unlisted.as_ref().map(|u| u.until),
         ]
         .into_iter()
         .flatten()
@@ -698,6 +745,10 @@ impl Session {
         }
         if self.turn.is_none() && due(self.idle_since, limits.park_after) {
             self.park().await;
+        }
+        if due(self.unlisted.as_ref().map(|u| u.until), Duration::ZERO) {
+            self.forget().await;
+            return;
         }
         let look = self.terminal.as_ref().and_then(|t| t.look);
         if due(look, Duration::ZERO) {
@@ -849,6 +900,26 @@ impl Session {
     // ── the engine process ──────────────────────────────────────────────
 
     async fn start_engine(&mut self) -> Result<(), String> {
+        let engine = match self.ahead.take() {
+            // It was asked for the same way. If it didn't come up, the next
+            // one says why, or does.
+            Some(task) => match started(&mut Some(task)).await {
+                Ok(engine) => engine,
+                Err(_) => self.start_now().await?,
+            },
+            None => self.start_now().await?,
+        };
+        self.record_pid(engine.pid()).await;
+        self.engine = Some(engine);
+        Ok(())
+    }
+
+    async fn start_now(&mut self) -> Started {
+        let (spec, sink) = self.start_spec();
+        self.driver.start(&self.shared.env, spec, sink).await
+    }
+
+    fn start_spec(&mut self) -> (StartSpec, EventSink) {
         let budget = self.turn.as_ref().and_then(|t| t.allowance.as_ref());
         self.budget = budget.and_then(|a| a.budget_usd);
         self.cost_at_start = self.engine_cost;
@@ -868,10 +939,108 @@ impl Session {
             generation: self.generation,
             tx: self.events_tx.clone(),
         };
-        let engine = self.driver.start(&self.shared.env, spec, sink).await?;
-        self.record_pid(engine.pid()).await;
-        self.engine = Some(engine);
+        (spec, sink)
+    }
+
+    /// Start the engine before anybody has written, so that the answer
+    /// doesn't have to wait for it. Only what no message would be refused,
+    /// and only where there is room: it is nobody's turn yet. The rest starts
+    /// with the message, which is where a person is told what is wrong.
+    async fn prepare(&mut self) {
+        if self.engine.is_some() || self.ahead.is_some() {
+            if self.engine.is_some() && self.turn.is_none() {
+                // Somebody is writing: not the moment to stop it.
+                self.is_idle();
+            }
+            return;
+        }
+        let waits = self.turn.is_some() || !self.queue.is_empty();
+        if waits || !self.driver.starts_ahead() || self.is_shared() || self.may_start().is_err() {
+            return;
+        }
+        if let Some(spending) = self.shared.spending.clone() {
+            // One within a limit is told how much when it starts, and that is
+            // only known with the message.
+            if spending.limited() != Some(false) {
+                self.ask_who_pays(&spending).await;
+                if self.billing != Some(Billing::OwnSignIn) {
+                    return;
+                }
+            }
+        }
+        if self.alone().await.is_err() {
+            return;
+        }
+        let agent = self.agent().await;
+        if self.not_stopped(agent.as_ref()).await.is_err() {
+            return;
+        }
+        let (max, me) = (self.shared.limits.processes, self.me.clone());
+        if !self.shared.slots.take_free(&self.row.id, max, me) {
+            return;
+        }
+        self.renew_github(agent.as_ref()).await;
+        let (spec, sink) = self.start_spec();
+        let (driver, shared) = (self.driver.clone(), self.shared.clone());
+        // Looking for the engine can take seconds. A message that comes
+        // meanwhile must not wait to be shown.
+        self.ahead = Some(tokio::spawn(async move {
+            driver.start(&shared.env, spec, sink).await
+        }));
+    }
+
+    /// Wait for one that is starting ahead.
+    async fn settle(&mut self) {
+        if self.ahead.is_some() {
+            let engine = started(&mut self.ahead).await;
+            self.ahead = None;
+            self.is_ready(engine).await;
+        }
+    }
+
+    async fn is_ready(&mut self, engine: Started) {
+        match engine {
+            Ok(engine) => {
+                self.record_pid(engine.pid()).await;
+                self.engine = Some(engine);
+                self.is_idle();
+                if self.row.state == LiveState::Parked {
+                    self.row.state = LiveState::Idle;
+                }
+                self.changed().await;
+            }
+            Err(e) => {
+                tracing::debug!("session {}: not started ahead: {e}", self.row.id);
+                self.github = None;
+                self.shared.slots.release(&self.row.id);
+            }
+        }
+    }
+
+    fn is_idle(&mut self) {
+        self.idle_since = Some(Instant::now());
+        self.shared.slots.idle(&self.row.id);
+    }
+
+    /// It is a conversation now: give it its row.
+    async fn list(&mut self) -> Result<(), String> {
+        let Some(new) = &self.unlisted else {
+            return Ok(());
+        };
+        store::insert(&self.shared.env.db, &self.row, &new.output).await?;
+        self.unlisted = None;
+        self.saved = self.row.clone();
+        self.record_pid(self.engine.as_ref().and_then(|e| e.pid()))
+            .await;
         Ok(())
+    }
+
+    /// Nobody wrote its first message.
+    async fn forget(&mut self) {
+        if let Err(e) = self.delete().await {
+            tracing::warn!("session {}: {}", self.row.id, e.message);
+        }
+        self.gone = true;
     }
 
     async fn record_pid(&self, pid: Option<u32>) {
@@ -883,6 +1052,13 @@ impl Session {
     /// End the process and give up its place. Its remaining output is
     /// dropped: whatever it was doing is over.
     async fn stop_engine(&mut self, now: bool) {
+        if let Some(task) = self.ahead.take() {
+            task.abort();
+            // Too late to take back: it is there, and has to go.
+            if let Ok(Ok(engine)) = task.await {
+                self.engine = Some(engine);
+            }
+        }
         if let Some(engine) = self.engine.take() {
             self.generation += 1;
             let stopping = engine.stop(now);
@@ -911,6 +1087,10 @@ impl Session {
     }
 
     async fn shutdown(&mut self) {
+        if self.unlisted.is_some() {
+            self.forget().await;
+            return;
+        }
         let cut_short = self.turn.is_some();
         if let Some(t) = &mut self.terminal {
             t.lost = true;
@@ -980,7 +1160,11 @@ impl Session {
         // The only place that starts the host's engine, so it is checked here
         // too, whoever calls.
         self.not_in_terminal()?;
-        self.alone().await?;
+        let ahead = self.ahead.is_some();
+        if !ahead {
+            // Looked at when that was started.
+            self.alone().await?;
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let agent = self.agent().await;
         self.not_stopped(agent.as_ref()).await?;
@@ -988,8 +1172,9 @@ impl Session {
         let mut renewed = self.renew_pass(agent.as_ref()).await?;
         renewed |= self.renew_github(agent.as_ref()).await;
         // It can't be told a new amount, or given a new pass, while it runs.
-        let refill = self.engine.is_some() && (renewed || self.needs_refill(allowance.as_ref()));
-        if self.engine.is_none() || refill || !self.shared.slots.busy(&self.row.id) {
+        let there = ahead || self.engine.is_some();
+        let refill = there && (renewed || self.needs_refill(allowance.as_ref()));
+        if !there || refill || !self.shared.slots.busy(&self.row.id) {
             // Its place was given away: that process must be gone before
             // another one resumes the same conversation.
             let (run, github) = (self.run.take(), self.github.take());
@@ -1037,7 +1222,7 @@ impl Session {
                 self.end_turn(End::Failed, Some(e), None, None).await;
                 return Ok(());
             }
-            if resuming && !refill {
+            if resuming && !refill && !ahead {
                 self.emit(notice("resumed", "The conversation was picked up again."));
             }
             self.row.state = LiveState::Running;
@@ -1175,8 +1360,7 @@ impl Session {
         self.row.error = error;
         self.row.last_seen_at = Some(now_iso());
         if self.engine.is_some() {
-            self.idle_since = Some(Instant::now());
-            self.shared.slots.idle(&self.row.id);
+            self.is_idle();
         }
         let path = self.shared.env.run_output_path(&self.row.id);
         if let Err(e) =
@@ -1406,10 +1590,8 @@ impl Session {
                 .map_err(|message| HostError::new(LIMIT_CODE, message));
         }
         // A person's own sign-in is in no limit. Only asked if that matters.
-        if self.billing.is_none() && spending.limited() != Some(false) {
-            let ask = self.driver.billing(&self.shared.env, &self.row.cwd);
-            let billing = spending.who_pays(&self.row.engine_id, ask).await;
-            self.billing = Some(billing).filter(|b| *b != Billing::Unknown);
+        if spending.limited() != Some(false) {
+            self.ask_who_pays(&spending).await;
         }
         if self.billing == Some(Billing::OwnSignIn) {
             return Ok(None);
@@ -1423,6 +1605,14 @@ impl Session {
         allowed
             .map(Some)
             .map_err(|message| HostError::new(LIMIT_CODE, message))
+    }
+
+    async fn ask_who_pays(&mut self, spending: &Spending) {
+        if self.billing.is_none() {
+            let ask = self.driver.billing(&self.shared.env, &self.row.cwd);
+            let billing = spending.who_pays(&self.row.engine_id, ask).await;
+            self.billing = Some(billing).filter(|b| *b != Billing::Unknown);
+        }
     }
 
     /// Whether the running process was told an amount that no longer fits: it
@@ -1674,6 +1864,7 @@ impl Session {
                 format!("{name} hasn't been told what happened since. Send a message first."),
             ));
         }
+        self.settle().await;
         self.alone().await?;
         let agent = self.agent().await;
         let run = if self.is_shared() {
@@ -1909,7 +2100,7 @@ impl Session {
         if self.turn.is_some() {
             return Err(taken("and is working in it"));
         }
-        if self.engine.is_some() {
+        if self.engine.is_some() || self.ahead.is_some() {
             self.park().await;
         }
         Ok(())
@@ -1918,6 +2109,8 @@ impl Session {
     // ── what the engine says ────────────────────────────────────────────
 
     async fn engine_event(&mut self, event: DriverEvent) {
+        // It speaks, so it is there.
+        self.settle().await;
         match event {
             DriverEvent::Session { external_id } => {
                 self.named = true;
@@ -2375,6 +2568,7 @@ impl Session {
                     return;
                 }
                 if self.row.mode != mode.as_acp_id() {
+                    self.settle().await;
                     self.before_mode = Some(self.row.mode.clone());
                     if let Some(engine) = &self.engine {
                         let _ = engine.set_mode(mode);
@@ -2412,6 +2606,12 @@ impl Session {
                     self.park().await;
                 }
             }
+            Command::Prepare => self.prepare().await,
+            Command::List => {
+                if let Err(e) = self.list().await {
+                    tracing::warn!("session {}: {e}", self.row.id);
+                }
+            }
             // Handled by the loop, which they end.
             Command::Shutdown { .. } | Command::Delete { .. } => {}
         }
@@ -2436,6 +2636,7 @@ impl Session {
         if self.row.model.as_deref() == Some(&model) {
             return;
         }
+        self.settle().await;
         self.before_model = Some(self.row.model.replace(model.clone()));
         if let Some(engine) = &self.engine {
             let _ = engine.set_model(&model);
@@ -2703,6 +2904,7 @@ impl Session {
                 format!("{} messages are already waiting.", limits.queue),
             ));
         }
+        self.list().await.map_err(HostError::internal)?;
         let prompt = QueuedPrompt {
             attachments: self.files.resolve(&content.attachments)?,
             client_id,

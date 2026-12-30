@@ -139,7 +139,7 @@ impl Desk {
             mode: mode.map(str::to_string),
             account: None,
         };
-        create(&self.host, &self.settings, &side, new).await
+        create(&self.host, &self.settings, &side, new, false).await
     }
 
     async fn follow(&self, webview: &str, id: &str, side: Side) -> Page {

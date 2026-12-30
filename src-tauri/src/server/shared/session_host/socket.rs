@@ -101,6 +101,7 @@ enum ClientMessage {
         client_id: String,
     },
     ReleaseQueue,
+    Prepare,
     Cancel,
     AnswerQuestion {
         request_id: String,
@@ -375,6 +376,11 @@ async fn act(
         ClientMessage::ReleaseQueue => {
             around.may_start().await?;
             session.release_queue().await.map(|()| json!({}))
+        }
+        ClientMessage::Prepare => {
+            around.may_start().await?;
+            session.prepare();
+            Ok(json!({}))
         }
         ClientMessage::Cancel => session
             .cancel()

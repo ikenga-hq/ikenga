@@ -142,6 +142,11 @@ pub(crate) trait Driver: Send + Sync {
         spec: StartSpec,
         out: EventSink,
     ) -> BoxFuture<'a, Result<Box<dyn LiveEngine>, String>>;
+    /// Whether to start it once somebody has the conversation open, not only
+    /// with their message (docs/chat/spec.md §4.5).
+    fn starts_ahead(&self) -> bool {
+        false
+    }
     /// The models it can use in `cwd`, as `set_model` takes them. Empty for
     /// an engine that can't say. `shared`: with the key that is shared for it.
     fn models<'a>(
