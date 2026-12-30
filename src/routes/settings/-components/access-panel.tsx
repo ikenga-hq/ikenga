@@ -3,10 +3,9 @@
 
 import { Link } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
-
-import { PanelButton } from '@/components/ui/panel-button';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
-import type { KeyLastUse, SavedKey } from '@/lib/access/client';
+import { PanelButton } from '@/components/ui/panel-button';
+import type { KeyLastUse, PackageAccess, SavedKey } from '@/lib/access/client';
 import { DIALOG, DIALOG_BODY, DialogFoot, DialogHead, LINK_BUTTON } from '@/shell/people/parts';
 import { ago } from '@/shell/people/when';
 import {
@@ -14,6 +13,7 @@ import {
 	type AccessService,
 	asksOf,
 	CAN_WORDS,
+	type Can,
 	can,
 	lastUse,
 	mentionsOf,
@@ -46,6 +46,46 @@ export function AccessPanel({
 }) {
 	const value = can(row, service);
 	return (
+		<PanelFrame
+			title={`${row.name} and ${service.name}`}
+			value={value}
+			from={from}
+			onClose={onClose}
+			sub={
+				<>
+					{CAN_WORDS[value]}
+					{value === 'can' &&
+						locked &&
+						service.keys.length > 0 &&
+						', once your secrets are unlocked'}
+				</>
+			}
+		>
+			<Why row={row} service={service} last={last} names={names} />
+		</PanelFrame>
+	);
+}
+
+export function PanelFrame({
+	title,
+	sub,
+	value,
+	from,
+	links = true,
+	children,
+	onClose,
+}: {
+	title: string;
+	sub: ReactNode;
+	value: Can;
+	/** Gets the focus back. */
+	from: HTMLElement;
+	/** Whether Services and Secrets can change any of this. */
+	links?: boolean;
+	children: ReactNode;
+	onClose: () => void;
+}) {
+	return (
 		<Dialog open onOpenChange={(open) => !open && onClose()}>
 			<DialogContent
 				className={DIALOG}
@@ -55,23 +95,19 @@ export function AccessPanel({
 					from.focus();
 				}}
 			>
-				<DialogHead title={`${row.name} and ${service.name}`}>
-					{CAN_WORDS[value]}
-					{value === 'can' &&
-						locked &&
-						service.keys.length > 0 &&
-						', once your secrets are unlocked'}
-				</DialogHead>
-				<div className={DIALOG_BODY}>
-					<Why row={row} service={service} last={last} names={names} />
-				</div>
+				<DialogHead title={title}>{sub}</DialogHead>
+				<div className={DIALOG_BODY}>{children}</div>
 				<DialogFoot>
-					<Link to="/settings/services" className={LINK_BUTTON} onClick={onClose}>
-						Open Services
-					</Link>
-					<Link to="/settings/secrets" className={LINK_BUTTON} onClick={onClose}>
-						Open Secrets
-					</Link>
+					{links && (
+						<>
+							<Link to="/settings/services" className={LINK_BUTTON} onClick={onClose}>
+								Open Services
+							</Link>
+							<Link to="/settings/secrets" className={LINK_BUTTON} onClick={onClose}>
+								Open Secrets
+							</Link>
+						</>
+					)}
 					<PanelButton kind="outline" onClick={onClose}>
 						Close
 					</PanelButton>
@@ -82,7 +118,7 @@ export function AccessPanel({
 }
 
 /** One key: its name, and lines about it. */
-function Key({ name, children }: { name: string; children: ReactNode }) {
+export function Key({ name, children }: { name: string; children: ReactNode }) {
 	return (
 		<div className="flex flex-col gap-0.5 rounded-[var(--radius-md)] border border-[var(--edge)] px-3 py-2">
 			<p className="m-0 font-mono text-xs text-foreground [overflow-wrap:anywhere]">{name}</p>
@@ -131,7 +167,21 @@ function Why({
 			</>
 		);
 	}
-	const { pkg } = row;
+	return <WhyPackage pkg={row.pkg} service={service} last={last} names={names} />;
+}
+
+export function WhyPackage({
+	pkg,
+	service,
+	last,
+	names,
+}: {
+	pkg: PackageAccess;
+	service: { id: string; keys: ReadonlyArray<{ name: string }> };
+	last: readonly KeyLastUse[] | null;
+	names: Names;
+}) {
+	const place = (k: SavedKey) => placeWords(k, names);
 	const asks = asksOf(pkg, service);
 	const mentions = mentionsOf(pkg, service);
 	return (

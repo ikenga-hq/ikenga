@@ -1,6 +1,7 @@
 // Settings › Access, on a person's own computer: which services have a key,
 // which AI accounts are signed in, what each agent and package can use, and
-// when keys were used.
+// when keys were used. A server with accounts has its own page
+// (`access-server-page`).
 //
 // - It only shows. The buttons lead to the pages that change things.
 // - Names, never values: nothing here reads a key.
@@ -13,17 +14,13 @@ import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
 	type AccessOverview,
-	accessKeyLog,
 	accessOverview,
 	type KeyLastUse,
 	parseAccessError,
 } from '@/lib/access/client';
 import { findConnector } from '@/lib/onboarding/connectors';
 import { useShellStore } from '@/lib/shell/shell-store';
-import { type DetectedAgent, detectAgents } from '@/lib/tauri-cmd';
 import { isBrowserHost } from '@/lib/transport';
-import { type AuditRow, whenLabel } from '@/shell/people/audit-model';
-import { inWords } from '@/shell/people/audit-words';
 import { Note, whyFailed } from '@/shell/people/parts';
 import { ago } from '@/shell/people/when';
 import { useUnlockSheet } from '@/shell/secrets/unlock-sheet';
@@ -39,34 +36,66 @@ import {
 } from '@/shell/settings/section';
 import { AccessGrid } from './access-grid';
 import {
+	type AccessRow,
 	type AccessService,
 	type AccessView,
 	accessView,
+	agentWords,
 	can,
+	isServer,
 	lastUse,
 	type Names,
 	placeWords,
 } from './access-model';
 import { AccessPanel, type Opened } from './access-panel';
+import { Accounts, KeyLog, useKeyLog } from './access-parts';
+import { ServerAccessPage } from './access-server-page';
 import { listNames } from './services-model';
 
 /** Also what `iyke query-cache` reads the state from. */
 const OVERVIEW_KEY = ['settings', 'access', 'overview'] as const;
-const LOG_KEY = ['settings', 'access', 'log'] as const;
-const NEWEST = 8;
 
 export function AccessPage() {
-	if (isBrowserHost()) return <NotHereYet />;
-	return <OwnComputer />;
+	return isBrowserHost() ? <InBrowser /> : <OwnComputer />;
 }
+
+/** A server with accounts answers for itself; a computer of one's own only in
+ *  its app. */
+function InBrowser() {
+	const overview = useQuery({
+		queryKey: OVERVIEW_KEY,
+		queryFn: accessOverview,
+		staleTime: 15_000,
+		retry: (n, e) => n < 1 && !onlyInApp(e),
+	});
+	if (overview.data && isServer(overview.data)) return <ServerAccessPage facts={overview.data} />;
+	if (overview.isError && onlyInApp(overview.error)) return <NotHereYet />;
+	return (
+		<SettingsBody>
+			<SettingsCard title="Services" anchor="access-services">
+				{overview.isError ? (
+					<SettingsFailed
+						what="Couldn’t read who can use what"
+						why={whyFailed(parseAccessError(overview.error))}
+						onRetry={() => void overview.refetch()}
+					/>
+				) : (
+					<SettingsLoading label="Reading keys and agents…" />
+				)}
+			</SettingsCard>
+		</SettingsBody>
+	);
+}
+
+const onlyInApp = (e: unknown) => parseAccessError(e).code === 'requires_t1';
 
 function NotHereYet() {
 	return (
 		<SettingsBody>
 			<div data-setting="access-services" data-access="not-here" className="flex flex-col gap-6">
 				<Note tone="info" title="Access isn’t here yet">
-					This page works in the Ikenga app on a computer for now. In a browser, Services shows what
-					is set up, and Secrets shows the names of your own keys.
+					For a computer of your own, this page works in the Ikenga app on that computer. In a
+					browser, Services shows what is set up, and Secrets shows the names of your own keys.
 				</Note>
 			</div>
 		</SettingsBody>
@@ -78,7 +107,10 @@ function OwnComputer() {
 		queryKey: OVERVIEW_KEY,
 		queryFn: async () => {
 			const [facts, supabase] = await Promise.all([
-				accessOverview(),
+				accessOverview().then((f) => {
+					if (isServer(f)) throw new Error('This app got the answer of a server.');
+					return f;
+				}),
 				// Its address and public key are kept with the settings.
 				findConnector('supabase')
 					?.status()
@@ -91,11 +123,7 @@ function OwnComputer() {
 		},
 		staleTime: 15_000,
 	});
-	const log = useQuery({
-		queryKey: LOG_KEY,
-		queryFn: () => accessKeyLog(undefined, NEWEST),
-		staleTime: 15_000,
-	});
+	const log = useKeyLog();
 	const last = log.data?.last;
 	const projects = useShellStore((s) => s.projects);
 	const facts = overview.data?.facts;
@@ -147,7 +175,12 @@ function OwnComputer() {
 			>
 				{view && facts ? (
 					view.services.length > 0 ? (
-						<AccessGrid view={view} onOpen={setOpen} />
+						<AccessGrid
+							rows={view.rows.map(withSub)}
+							services={view.services}
+							can={can}
+							onOpen={(row, service, from) => setOpen({ row, service, from })}
+						/>
 					) : (
 						<SettingsEmpty title="Nothing to show yet">
 							Once a key is saved, or a package asks for one, it shows here.
@@ -173,6 +206,16 @@ function OwnComputer() {
 		</SettingsBody>
 	);
 }
+
+const withSub = (row: AccessRow) => ({
+	...row,
+	sub:
+		row.kind === 'you'
+			? 'On this computer'
+			: row.kind === 'package'
+				? 'Package'
+				: agentWords(row.projects),
+});
 
 function Locked() {
 	const unlock = useUnlockSheet();
@@ -305,53 +348,6 @@ function ServiceRow({
 	);
 }
 
-function Accounts() {
-	const engines = useQuery<DetectedAgent[]>({
-		// The one Services reads too.
-		queryKey: ['settings', 'agent', 'detect'],
-		queryFn: detectAgents,
-		refetchOnWindowFocus: false,
-	});
-	return (
-		<SettingsCard
-			title="AI accounts"
-			desc="Each engine signs in by itself, as you."
-			aside={
-				<Button asChild variant="ghost" size="sm">
-					<Link to="/settings/engines">Open Engines</Link>
-				</Button>
-			}
-		>
-			{engines.isLoading && <SettingsLoading label="Looking for engines…" />}
-			{engines.isError && (
-				<SettingsFailed
-					what="Couldn’t look for engines"
-					why={errorText(engines.error)}
-					onRetry={() => void engines.refetch()}
-				/>
-			)}
-			{engines.data?.length === 0 && <SettingsEmpty title="No engines found on this computer" />}
-			{engines.data?.map((e) => (
-				<SettingsRow key={e.id} label={e.display} desc={accountWords(e)}>
-					{e.unavailable || e.authed === null ? (
-						<State tone="quiet">Can’t tell</State>
-					) : e.authed ? (
-						<State tone="live">Signed in</State>
-					) : (
-						<State tone="needs">Not signed in</State>
-					)}
-				</SettingsRow>
-			))}
-		</SettingsCard>
-	);
-}
-
-function accountWords(e: DetectedAgent): string {
-	if (e.unavailable) return `Couldn’t be checked: ${e.unavailable.reason}`;
-	if (e.authed === true) return 'Every agent on this engine uses this sign-in.';
-	return e.auth_hint ?? 'Ikenga can’t see whether anyone is signed in.';
-}
-
 /** What the grid can't show, in words. */
 function Fine({ view, facts }: { view: AccessView; facts: AccessOverview }) {
 	return (
@@ -371,67 +367,5 @@ function Fine({ view, facts }: { view: AccessView; facts: AccessOverview }) {
 				</p>
 			)}
 		</Note>
-	);
-}
-
-function KeyLog({
-	log,
-	names,
-}: {
-	log: {
-		data?: { rows: unknown[] };
-		isError: boolean;
-		error: unknown;
-		refetch: () => unknown;
-	};
-	names: Names;
-}) {
-	const rows = (log.data?.rows ?? []) as AuditRow[];
-	const now = Date.now();
-	return (
-		<SettingsCard
-			title="When keys were used"
-			anchor="access-log"
-			desc="Uses close together are one entry. A key’s value is never in the log."
-			aside={
-				<Button asChild variant="ghost" size="sm">
-					<Link to="/settings/audit" search={{ kind: 'keys' }}>
-						See all in the audit log
-					</Link>
-				</Button>
-			}
-		>
-			{log.isError ? (
-				<SettingsFailed
-					what="Couldn’t read when keys were used"
-					why={whyFailed(parseAccessError(log.error))}
-					onRetry={() => void log.refetch()}
-				/>
-			) : !log.data ? (
-				<SettingsLoading label="Reading the log…" />
-			) : rows.length === 0 ? (
-				<SettingsEmpty title="Nothing recorded yet">
-					Each time a key is used, saved or removed in this app, it shows here.
-				</SettingsEmpty>
-			) : (
-				rows.map((r) => {
-					const { what, about } = inWords(r);
-					return (
-						<SettingsRow
-							key={r.seq}
-							label={what}
-							desc={about ? (names.pkg(about) ?? about) : undefined}
-						>
-							<time
-								dateTime={new Date(r.atMs).toISOString()}
-								className="text-xs text-muted-foreground"
-							>
-								{whenLabel(r.atMs, now)}
-							</time>
-						</SettingsRow>
-					);
-				})
-			)}
-		</SettingsCard>
 	);
 }

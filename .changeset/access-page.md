@@ -8,4 +8,4 @@ The audit log now records when a saved key is used, saved or removed in the desk
 
 Services also lists GitHub, Linear, OpenRouter and AI/ML API, and knows the other names that teams save a GitHub or Linear key under.
 
-In a browser, Access isn't here yet. The log can't say yet which agent asked for a key, only that a program on your computer did.
+In a browser connected to one person's own computer, Access isn't here yet. The log can't say yet which agent asked for a key, only that a program on your computer did.

@@ -9,7 +9,7 @@
 //! `commands::secrets::resolve_settings_secret_env` (start) and
 //! `engines::openrouter_http` (conversation).
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::audit::keys::place;
 use crate::pkg::manifest::Manifest;
@@ -26,7 +26,7 @@ pub const OPENROUTER_KEY: &str = "OPENROUTER_API_KEY";
 pub struct SavedKey {
     pub name: String,
     /// `workspace`, `project`, `package`, or `none` for a name saved before
-    /// keys had a place.
+    /// keys had a place. On a server also `account`: set for one person.
     pub scope: &'static str,
     pub scope_id: Option<String>,
 }
@@ -67,6 +67,9 @@ pub enum AskState {
     Untrusted,
     /// It asks for a key that its own permissions leave out.
     Undeclared,
+    /// On a server: it has no program of its own there, and Ikenga hands keys
+    /// to nothing else of a package.
+    NotHere,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -92,7 +95,7 @@ pub struct PackageAccess {
 }
 
 /// An agent with a name, and how many projects it has a place in.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentAccess {
     pub name: String,

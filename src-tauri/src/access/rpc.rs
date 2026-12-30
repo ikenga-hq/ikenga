@@ -186,6 +186,7 @@ pub async fn dispatch(
         "spending_overview" | "spending_set_limit" | "spending_answer" | "spending_sync" => {
             super::spending::dispatch(env, ctx, cmd, args).await
         }
+        "access_overview" => super::org::overview(env, ctx).await,
         // Host health for the admin Server card (admin only).
         "server_health" => crate::server::host_health::dispatch(env, ctx).await,
         // Is the sender approvals socket live? Any authenticated caller; a bool.

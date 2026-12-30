@@ -1225,6 +1225,7 @@ async fn serve(
         | "access_audit_record_local"
         | "access_audit_reseal"
         | "access_key_log"
+        | "access_overview"
         | "access_push_config"
         | "access_push_subscribe"
         | "access_push_update"

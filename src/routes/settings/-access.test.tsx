@@ -5,9 +5,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ComponentType, ReactNode } from 'react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { AccessOverview, KeyLastUse } from '@/lib/access/client';
+import type { AccessOverview, KeyLastUse, ServerAccess } from '@/lib/access/client';
 
 const h = vi.hoisted(() => ({
 	browser: false,
@@ -226,10 +226,197 @@ it('starts with a way to Services when nothing is saved', async () => {
 	);
 });
 
-it('in a browser says that it isn’t here yet, and asks for nothing', () => {
+it('in a browser on a computer of one’s own says where to look', async () => {
 	h.browser = true;
+	h.overview.mockRejectedValue('requires_t1: who can use which key is shown in the app');
 	mount();
-	expect(screen.getByText('Access isn’t here yet')).toBeTruthy();
-	expect(h.overview).not.toHaveBeenCalled();
+	expect(await screen.findByText('Access isn’t here yet')).toBeTruthy();
 	expect(h.log).not.toHaveBeenCalled();
+});
+
+describe('on a server with accounts', () => {
+	const NED = '01890a5d-ac96-774b-bcce-b302099a8057';
+	const MAYA = '01890a5d-ac96-774b-bcce-b302099a8058';
+	const TUNDE = '01890a5d-ac96-774b-bcce-b302099a8059';
+	const account = (name: string) => ({ name, scope: 'account' as const, scopeId: null });
+	const SERVER: ServerAccess = {
+		server: true,
+		view: 'all',
+		keys: [
+			{ name: 'OPENAI_API_KEY', reach: 'everyone', personId: null },
+			{ name: 'RESEND_API_KEY', reach: 'account', personId: MAYA },
+		],
+		ownKeys: [{ name: 'GITHUB_TOKEN', scope: 'workspace', scopeId: null }],
+		people: [
+			{
+				id: NED,
+				name: 'ned',
+				me: true,
+				disabled: false,
+				agents: [{ name: 'lead', projects: 2 }],
+				agentsSeenAt: Date.now(),
+				restartNeeded: false,
+				packages: [
+					{
+						id: 'com.example.pay',
+						name: 'Pay',
+						projectId: null,
+						asks: [{ key: 'STRIPE_SECRET_KEY', way: 'start', state: 'missing', from: null }],
+						mentions: [],
+					},
+				],
+			},
+			{
+				id: MAYA,
+				name: 'maya',
+				me: false,
+				disabled: false,
+				agents: [{ name: 'writer', projects: 1 }],
+				agentsSeenAt: Date.now() - 3 * 86_400_000,
+				restartNeeded: true,
+				packages: null,
+			},
+			{
+				id: TUNDE,
+				name: 'tunde',
+				me: false,
+				disabled: false,
+				agents: [],
+				agentsSeenAt: null,
+				restartNeeded: false,
+				packages: null,
+			},
+		],
+		unreadable: [{ reach: 'account', personId: TUNDE }],
+	};
+	const given: KeyLastUse = {
+		key: 'RESEND_API_KEY',
+		scope: 'account',
+		scopeId: null,
+		package: null,
+		personId: MAYA,
+		atMs: Date.now() - 5 * 60_000,
+	};
+	beforeEach(() => {
+		h.browser = true;
+		h.overview.mockResolvedValue(SERVER);
+		h.log.mockResolvedValue({
+			rows: [
+				{
+					...entry,
+					subjectName: 'maya',
+					detail: { scope: 'account', how: 'start' },
+				},
+			],
+			nextBefore: null,
+			last: [given],
+		});
+	});
+	const answers = async (service: string) =>
+		within(await grid())
+			.getAllByRole('button')
+			.map((b) => b.getAttribute('aria-label') ?? '')
+			.filter((l) => l.includes(`, ${service}: `));
+
+	it('shows people with their agents, and what reaches which of them', async () => {
+		mount();
+		// Set for everyone: people, and no agent. What couldn't be read isn't "no".
+		expect(await answers('OpenAI')).toEqual([
+			'You, OpenAI: Can use',
+			'@lead, OpenAI: No key',
+			'maya, OpenAI: Can use',
+			'@writer, OpenAI: No key',
+			'tunde, OpenAI: Can use',
+			'Pay, OpenAI: No key',
+		]);
+		expect(await answers('Resend')).toEqual([
+			'You, Resend: No key',
+			'@lead, Resend: No key',
+			'maya, Resend: Can use',
+			'@writer, Resend: Can use',
+			'tunde, Resend: Can’t tell',
+			'Pay, Resend: No key',
+		]);
+		expect(await answers('Stripe')).toContain('Pay, Stripe: Key missing');
+		expect(screen.getAllByText('No agents seen yet').length).toBeGreaterThan(0);
+		expect(screen.getAllByText('Agent, seen 3 days ago').length).toBeGreaterThan(0);
+	});
+
+	it('says why, when a key was last given out, and what waits for a restart', async () => {
+		mount();
+		const table = await grid();
+		await userEvent.click(within(table).getByRole('button', { name: 'maya, Resend: Can use' }));
+		const panel = await screen.findByRole('dialog', { name: 'maya and Resend' });
+		expect(panel.textContent).toContain('Set for maya on the server');
+		expect(panel.textContent).toContain('after their Ikenga restarts');
+		await waitFor(() => expect(panel.textContent).toContain('Last given out 5 minutes ago'));
+		await userEvent.keyboard('{Escape}');
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+		expect(screen.getByText(/maya will have them when their Ikenga restarts/)).toBeTruthy();
+		expect(
+			await screen.findByText('Gave RESEND_API_KEY to maya’s Ikenga when it started')
+		).toBeTruthy();
+	});
+
+	it('tells an administrator that nobody’s own keys are here, and hints at none', async () => {
+		mount();
+		expect(await screen.findByText('Own keys aren’t shown')).toBeTruthy();
+		const table = await grid();
+		await userEvent.click(within(table).getByRole('button', { name: 'maya, GitHub: No key' }));
+		const panel = await screen.findByRole('dialog', { name: 'maya and GitHub' });
+		expect(panel.textContent).toContain('No key of this service is set for maya on the server.');
+	});
+
+	it('tells anyone else what administrators see of theirs', async () => {
+		h.overview.mockResolvedValue({
+			...SERVER,
+			view: 'own',
+			keys: [SERVER.keys[0], { name: 'RESEND_API_KEY', reach: 'account', personId: NED }],
+			ownKeys: null,
+			people: [
+				{
+					...SERVER.people[0],
+					packages: [
+						{
+							id: MAIL,
+							name: 'Mail',
+							projectId: null,
+							asks: [
+								{
+									key: 'RESEND_API_KEY',
+									way: 'start',
+									state: 'can',
+									from: account('RESEND_API_KEY'),
+								},
+							],
+							mentions: [],
+						},
+					],
+				},
+			],
+			unreadable: [],
+		} satisfies ServerAccess);
+		mount();
+		expect(await screen.findByText('What administrators see of yours')).toBeTruthy();
+		expect(screen.getByText(/Your own keys can’t be listed now/)).toBeTruthy();
+		expect(await answers('Resend')).toEqual([
+			'You, Resend: Can use',
+			'@lead, Resend: Can use',
+			'Mail, Resend: Can use',
+		]);
+		await userEvent.click(
+			within(await grid()).getByRole('button', { name: 'Mail, Resend: Can use' })
+		);
+		const panel = await screen.findByRole('dialog', { name: 'Mail and Resend' });
+		expect(panel.textContent).toContain('Set for you on the server');
+	});
+
+	it('says so when the server doesn’t answer', async () => {
+		h.overview.mockRejectedValue('store_unavailable: no store');
+		mount();
+		expect(
+			await screen.findByText('Couldn’t read who can use what', {}, { timeout: 4000 })
+		).toBeTruthy();
+		expect(screen.queryByRole('grid')).toBeNull();
+	});
 });

@@ -383,8 +383,9 @@ export const accessAuditReseal = (ackSeq: number) =>
 
 // ── keys: the Access page ────────────────────────────────────────────────────
 
-/** Where a saved key is kept. `none`: saved before keys had a place. */
-export type KeyPlace = 'workspace' | 'project' | 'package' | 'none';
+/** Where a saved key is kept. `none`: saved before keys had a place.
+ *  `account`: an administrator set it on the server, for one person. */
+export type KeyPlace = 'workspace' | 'project' | 'package' | 'none' | 'account';
 
 export interface SavedKey {
 	name: string;
@@ -401,8 +402,9 @@ export interface KeyAsk {
 	key: string;
 	way: KeyWay;
 	/** `untrusted`: only packages that are built in or signed get keys this
-	 *  way. `undeclared`: its own permissions leave the key out. */
-	state: 'can' | 'missing' | 'untrusted' | 'undeclared';
+	 *  way. `undeclared`: its own permissions leave the key out. `notHere`: on
+	 *  a server, where only a package's own program gets keys, and it has none. */
+	state: 'can' | 'missing' | 'untrusted' | 'undeclared' | 'notHere';
 	from: SavedKey | null;
 }
 
@@ -415,6 +417,11 @@ export interface PackageAccess {
 	mentions: string[];
 }
 
+export interface AgentAccess {
+	name: string;
+	projects: number;
+}
+
 export interface AccessOverview {
 	keys: SavedKey[];
 	/** The secrets are locked, so nothing can use a key until they aren't. */
@@ -422,7 +429,43 @@ export interface AccessOverview {
 	packages: PackageAccess[];
 	/** Ids of installed packages that couldn't be read. */
 	unread: string[];
-	agents: Array<{ name: string; projects: number }>;
+	agents: AgentAccess[];
+}
+
+/** A key an administrator set on the server: for everyone, or one account. */
+export interface OrgKey {
+	name: string;
+	reach: 'everyone' | 'account';
+	personId: string | null;
+}
+
+export interface PersonAccess {
+	id: string;
+	name: string;
+	me: boolean;
+	/** The account is turned off. */
+	disabled: boolean;
+	agents: AgentAccess[];
+	/** When their part of the server last said which agents they have. */
+	agentsSeenAt: number | null;
+	/** Their part runs with other keys than the ones set now. `null`: can't
+	 *  tell. */
+	restartNeeded: boolean | null;
+	/** Your own only. */
+	packages: PackageAccess[] | null;
+}
+
+/** The answer of a server with accounts. */
+export interface ServerAccess {
+	server: true;
+	/** `own`: only what is about the caller. */
+	view: 'all' | 'own';
+	keys: OrgKey[];
+	/** The caller's own saved keys. `null`: locked, or they can't be read. */
+	ownKeys: SavedKey[] | null;
+	people: PersonAccess[];
+	/** Lists of keys that are there but can't be read. */
+	unreadable: Array<{ reach: 'everyone' | 'account'; personId: string | null }>;
 }
 
 /** When a key was last given out, for each package that got it (`null`: not
@@ -432,11 +475,14 @@ export interface KeyLastUse {
 	scope: KeyPlace;
 	scopeId: string | null;
 	package: string | null;
+	/** Whose key it was, for one that was set for a person. */
+	personId?: string | null;
 	atMs: number;
 }
 
-/** Desktop only: names of keys and who can use them, never a value. */
-export const accessOverview = () => invoke<AccessOverview>('access_overview', {});
+/** Names of keys and who can use them, never a value. A computer of one's own
+ *  answers in its app only (`requires_t1` in a browser). */
+export const accessOverview = () => invoke<AccessOverview | ServerAccess>('access_overview', {});
 /** Your own key entries, newest first. `last` comes with the first page. */
 export const accessKeyLog = (before?: number, limit?: number) =>
 	invoke<{ rows: unknown[]; nextBefore: number | null; last: KeyLastUse[] }>('access_key_log', {

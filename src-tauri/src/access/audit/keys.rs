@@ -22,7 +22,10 @@ use crate::secrets::scope::{parse_scoped, Scope};
 pub const USED: &str = "key.used";
 pub const SAVED: &str = "key.saved";
 pub const REMOVED: &str = "key.removed";
-/// The three as a filter: `filter.kind = "key.*"`.
+/// On a server: a key was added to the ones set for everyone or for one
+/// account, or taken off. Written by the broker alone, like [`handed_out`].
+pub const LIST_CHANGED: &str = "key.list_changed";
+/// All of them as a filter: `filter.kind = "key.*"`.
 pub const FAMILY: &str = "key.*";
 
 pub const USE_WINDOW_MS: i64 = 10 * 60 * 1000;
@@ -159,6 +162,41 @@ pub fn used(vault_name: &str, why: &Reason) -> Entry {
     }
     e.detail = Value::Object(detail);
     e
+}
+
+/// Whom a key that an administrator of a server set is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    Everyone,
+    Account,
+}
+
+impl Reach {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Reach::Everyone => "everyone",
+            Reach::Account => "account",
+        }
+    }
+}
+
+/// A person's own part of the server started with a key that is set for them.
+pub fn handed_out(name: &str) -> Entry {
+    Entry {
+        kind: USED,
+        target: cut(name, NAME_MAX),
+        detail: json!({ "scope": Reach::Account.as_str(), "how": "start" }),
+    }
+}
+
+/// A key is new among the ones set for `reach`, or gone from them.
+pub fn list_changed(reach: Reach, name: &str, added: bool) -> Entry {
+    let how = if added { "added" } else { "removed" };
+    Entry {
+        kind: LIST_CHANGED,
+        target: cut(name, NAME_MAX),
+        detail: json!({ "scope": reach.as_str(), "how": how }),
+    }
 }
 
 /// `kind`: [`SAVED`] or [`REMOVED`].
@@ -302,11 +340,12 @@ pub(crate) async fn already_said(
     };
     let found = sqlx::query_scalar::<_, i64>(
         "SELECT 1 FROM audit_events WHERE kind = ? AND target IS ? AND principal_id IS ? \
-         AND device_id IS ? AND detail = ? AND at_ms > ? AND at_ms <= ? LIMIT 1",
+         AND subject_principal_id IS ? AND device_id IS ? AND detail = ? AND at_ms > ? AND at_ms <= ? LIMIT 1",
     )
     .bind(ev.kind)
     .bind(&ev.target)
     .bind(&ev.principal_id)
+    .bind(&ev.subject_principal_id)
     .bind(&ev.device_id)
     .bind(serde_json::to_string(&ev.detail).unwrap_or_default())
     .bind(now - window)
@@ -316,7 +355,8 @@ pub(crate) async fn already_said(
     Ok(found.is_some())
 }
 
-/// When each key was last given out, for each package that got it.
+/// When each key was last given out, for each package that got it, and for
+/// each person when an administrator of a server set it for them.
 pub(crate) async fn last_used(
     conn: &mut SqliteConnection,
     vis: &Visibility,
@@ -330,8 +370,10 @@ pub(crate) async fn last_used(
     let (w, binds) = where_clause(&filter, vis, None);
     let sql = format!(
         "SELECT target, json_extract(detail, '$.scope'), json_extract(detail, '$.scope_id'), \
-         json_extract(detail, '$.package'), MAX(at_ms) FROM audit_events {w} \
-         AND json_extract(detail, '$.scope') IS NOT NULL GROUP BY 1, 2, 3, 4 ORDER BY 5 DESC LIMIT 1000"
+         json_extract(detail, '$.package'), \
+         CASE json_extract(detail, '$.scope') WHEN 'account' THEN subject_principal_id END, \
+         MAX(at_ms) FROM audit_events {w} \
+         AND json_extract(detail, '$.scope') IS NOT NULL GROUP BY 1, 2, 3, 4, 5 ORDER BY 6 DESC LIMIT 1000"
     );
     let mut q = sqlx::query(&sql);
     for b in binds {
@@ -350,7 +392,8 @@ pub(crate) async fn last_used(
                 "scope": text(r, 1)?,
                 "scopeId": text(r, 2)?,
                 "package": text(r, 3)?,
-                "atMs": r.try_get::<i64, _>(4)?,
+                "personId": text(r, 4)?,
+                "atMs": r.try_get::<i64, _>(5)?,
             }))
         })
         .collect()

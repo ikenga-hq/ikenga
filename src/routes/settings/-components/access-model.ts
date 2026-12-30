@@ -9,6 +9,7 @@ import type {
 	KeyWay,
 	PackageAccess,
 	SavedKey,
+	ServerAccess,
 } from '@/lib/access/client';
 import { keyNames, SERVICES } from './services-model';
 
@@ -23,6 +24,9 @@ const MORE_NAMES: Readonly<Record<string, readonly string[]>> = {
 /** Keys of no service this list knows. */
 export const OTHER = 'other';
 
+export const isServer = (facts: AccessOverview | ServerAccess): facts is ServerAccess =>
+	'server' in facts;
+
 interface Known {
 	id: string;
 	name: string;
@@ -33,7 +37,7 @@ const rank = (id: string) => {
 	const i = FIRST.indexOf(id);
 	return i < 0 ? FIRST.length : i;
 };
-const KNOWN: readonly Known[] = SERVICES.map((s) => ({
+export const KNOWN: readonly Known[] = SERVICES.map((s) => ({
 	id: s.id,
 	name: s.name,
 	names: [...s.fields.flatMap(keyNames), ...(MORE_NAMES[s.id] ?? [])],
@@ -61,6 +65,9 @@ export const CAN_WORDS: Readonly<Record<Can, string>> = {
 	unsure: 'Can’t tell',
 	none: 'No',
 };
+
+export const agentWords = (projects: number): string =>
+	projects > 1 ? `Agent, in ${projects} projects` : 'Agent';
 
 export interface AccessService {
 	id: string;
@@ -101,7 +108,10 @@ export function lastUse(last: readonly KeyLastUse[], key: SavedKey, pkg?: string
 }
 
 /** The key names or patterns a package lists that could be `service`'s. */
-export function mentionsOf(pkg: PackageAccess, service: AccessService): string[] {
+export function mentionsOf(
+	pkg: PackageAccess,
+	service: { id: string; keys: ReadonlyArray<{ name: string }> }
+): string[] {
 	const known = KNOWN.find((s) => s.id === service.id)?.names ?? [];
 	const names = [...known, ...service.keys.map((k) => k.name)];
 	return pkg.mentions.filter(
@@ -111,17 +121,24 @@ export function mentionsOf(pkg: PackageAccess, service: AccessService): string[]
 	);
 }
 
-export const asksOf = (pkg: PackageAccess, service: AccessService): KeyAsk[] =>
+export const asksOf = (pkg: PackageAccess, service: { id: string }): KeyAsk[] =>
 	pkg.asks.filter((a) => serviceOf(a.key) === service.id);
 
 export function can(row: AccessRow, service: AccessService): Can {
 	if (row.kind === 'you') return service.keys.length > 0 || service.inSettings ? 'can' : 'none';
 	if (row.kind === 'agent') return service.keys.length > 0 ? 'can' : 'none';
-	const asks = asksOf(row.pkg, service);
+	return packageCan(row.pkg, service);
+}
+
+export function packageCan(
+	pkg: PackageAccess,
+	service: { id: string; keys: ReadonlyArray<{ name: string }> }
+): Can {
+	const asks = asksOf(pkg, service);
 	if (asks.some((a) => a.state === 'can')) return 'can';
 	if (asks.some((a) => a.state === 'missing')) return 'missing';
 	if (asks.length > 0) return 'held';
-	return mentionsOf(row.pkg, service).length > 0 ? 'unsure' : 'none';
+	return mentionsOf(pkg, service).length > 0 ? 'unsure' : 'none';
 }
 
 export function accessView(
@@ -190,6 +207,8 @@ export function whyNot(ask: KeyAsk): string | null {
 			return 'Ikenga doesn’t give it this key, because the package isn’t built in or signed.';
 		case 'undeclared':
 			return 'Ikenga doesn’t give it this key, because the package’s own permissions leave it out.';
+		case 'notHere':
+			return 'On a server, Ikenga gives keys only to a package’s own program, and this package has none.';
 	}
 }
 
@@ -207,6 +226,8 @@ export function placeWords(key: Pick<SavedKey, 'scope' | 'scopeId'>, nameOf: Nam
 			return `Only for the project ${nameOf.project(id) ?? id}`;
 		case 'package':
 			return `Only for ${nameOf.pkg(id) ?? id}`;
+		case 'account':
+			return 'Set for you on the server';
 		default:
 			return 'For every project';
 	}

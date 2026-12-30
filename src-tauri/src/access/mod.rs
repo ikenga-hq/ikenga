@@ -39,6 +39,7 @@ pub mod http;
 pub mod invites;
 pub mod members;
 pub mod migrations;
+pub mod org;
 pub mod overview;
 pub mod pairing;
 #[cfg(target_os = "linux")]
@@ -757,6 +758,7 @@ pub fn route_requirement(path: &str) -> Option<Requirement> {
         || path == crate::server::file_link_read::READ_PATH
         || path == crate::server::spending_channel::EVENTS_PATH
         || path == crate::server::spending_channel::OUTCOME_PATH
+        || path == crate::server::access_part::PART_PATH
     {
         // plans/pwa S2 §10: the broker's push long-poll, broker → child only.
         // box-files WP-16: an outside link's bytes, broker → child only.

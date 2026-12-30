@@ -442,6 +442,23 @@ impl DaemonSecrets {
         Ok(names)
     }
 
+    /// The names in the principal's own store alone, in their full form, never
+    /// a value. Empty without such a store.
+    pub fn own_names(&self) -> Result<Vec<String>, String> {
+        let mut names: Vec<String> = match self.store()? {
+            Some(store) => store
+                .list_meta()
+                .map_err(store_err)?
+                .into_iter()
+                .map(|m| m.name)
+                .collect(),
+            None => Vec::new(),
+        };
+        names.sort();
+        names.dedup();
+        Ok(names)
+    }
+
     /// `secrets_default_names`: the operator default's names alone (the
     /// `IKENGA_SECRET_*` layer, bare), never a value. What tells a key in
     /// the principal's own store that overrides a default from one that
@@ -782,6 +799,10 @@ mod tests {
         let index = s.index_names().unwrap();
         assert!(index.contains(&"MINE".to_string()), "{index:?}");
         assert_eq!(s.default_names(), vec!["OPENAI_API_KEY", "SHARED"]);
+        assert_eq!(
+            s.own_names().unwrap(),
+            vec!["MINE", "workspace::MINE", "workspace::SHARED"]
+        );
         let t0 = DaemonSecrets::fixed(PrincipalLayer::Absent, DEFAULTS);
         assert_eq!(t0.default_names(), vec!["OPENAI_API_KEY", "SHARED"]);
     }
