@@ -119,6 +119,7 @@ impl ChildLauncher for FakeLauncher {
                     .local_addr()?;
                 return Ok(LaunchedChild {
                     addr,
+                    read_only: false,
                     process: Box::new(FakeProcess::default()),
                 });
             }
@@ -238,6 +239,7 @@ impl ChildLauncher for FakeLauncher {
             });
             Ok(LaunchedChild {
                 addr,
+                read_only: false,
                 process: Box::new(FakeProcess::default()),
             })
         })
@@ -2497,3 +2499,6 @@ mod file_links;
 
 /// `dispatch.sent` for commands: written here, once, for what a child accepted.
 mod sent;
+
+// Ending somebody's access, and giving it back.
+mod people;

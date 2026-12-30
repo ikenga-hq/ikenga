@@ -86,6 +86,8 @@ pub struct ShareView {
     pub artifact_path: Option<String>,
     pub expires_at: Option<i64>,
     pub added_at: i64,
+    /// Its owner's access was ended: it can be read, and nothing more.
+    pub read_only: bool,
 }
 
 type MemberRow = (
@@ -352,6 +354,7 @@ pub async fn shares_list(store: &AccessStore, ctx: &AccessCtx) -> Result<Value, 
         i64,
         Option<String>,
         Option<String>,
+        bool,
     );
     let mut conn = store
         .pool()
@@ -361,7 +364,9 @@ pub async fn shares_list(store: &AccessStore, ctx: &AccessCtx) -> Result<Value, 
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT m.project_key, m.role, m.artifact_path, m.expires_at, m.added_at, \
            s.display_name, \
-           (SELECT username FROM accounts a WHERE a.principal_id = s.owner_principal_id) \
+           (SELECT username FROM accounts a WHERE a.principal_id = s.owner_principal_id), \
+           EXISTS (SELECT 1 FROM ended_access e JOIN accounts a USING (principal_id) \
+             WHERE e.principal_id = s.owner_principal_id AND e.disabled_at = a.disabled_at) \
          FROM project_members m LEFT JOIN shared_projects s ON s.project_key = m.project_key \
          WHERE m.member_principal_id = ? AND m.removed_at IS NULL \
            AND (m.expires_at IS NULL OR m.expires_at > ?) \
@@ -386,6 +391,7 @@ pub async fn shares_list(store: &AccessStore, ctx: &AccessCtx) -> Result<Value, 
                 artifact_path: r.2,
                 expires_at: r.3,
                 added_at: r.4,
+                read_only: r.7,
                 project_key: r.0.clone(),
             })
         })

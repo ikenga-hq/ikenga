@@ -47,6 +47,25 @@ export function roleLine(s: ShareSelection): string {
 	return s.scope === 'artifact' && s.artifactPath ? `${role} on ${s.artifactPath}.` : `${role}.`;
 }
 
+/** While the owner's access is ended, whatever the role. */
+export function readOnlyLine(owner: string | null): string {
+	return `You can only read it for now: ${owner ?? 'its owner'} no longer has access to this server.`;
+}
+
+/** The owner's access may have ended, or come back, since the project was
+ *  opened here. */
+async function rereadReadOnly(projectKey: string): Promise<void> {
+	const shares = await invoke<{ projectKey: string; readOnly?: boolean }[]>(
+		'access_shares_list',
+		{}
+	);
+	const share = currentShare();
+	const mine = shares.find((s) => s.projectKey === projectKey);
+	if (!mine || share?.projectKey !== projectKey) return;
+	const readOnly = mine.readOnly === true;
+	if (readOnly !== (share.readOnly === true)) setShareMode({ ...share, readOnly });
+}
+
 export function ShareStrip({ floating = false }: { floating?: boolean }) {
 	const share = useShare();
 	if (!share) return null;
@@ -66,7 +85,9 @@ export function ShareStrip({ floating = false }: { floating?: boolean }) {
 				<b className="font-semibold">
 					{share.ownerUsername ? `Shared by ${share.ownerUsername}.` : 'A shared project.'}
 				</b>{' '}
-				<span className="text-muted-foreground">{roleLine(share)}</span>
+				<span className="text-muted-foreground">
+					{share.readOnly ? readOnlyLine(share.ownerUsername) : roleLine(share)}
+				</span>
 			</p>
 			<PanelButton kind="outline" onClick={leaveShare}>
 				Back to my projects
@@ -99,7 +120,9 @@ export function ShareSession({ strip = false }: { strip?: boolean }) {
 			}
 			if (asked.current) return;
 			asked.current = true;
-			void invoke('access_status', {}).catch(() => {});
+			void invoke('access_status', {})
+				.then(() => rereadReadOnly(project))
+				.catch(() => {});
 		});
 	}, [project]);
 

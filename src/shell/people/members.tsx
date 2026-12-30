@@ -85,6 +85,7 @@ import {
 	whyFailed,
 } from './parts';
 import { PersonPage } from './person';
+import { ServerPeople } from './server-people';
 import { SharedWithYou, type ShareView } from './shared-with-you';
 import { useDevices, useDevicesView } from './use-devices';
 import { type Loaded, useLoaded } from './use-loaded';
@@ -320,6 +321,7 @@ function ProjectPeople({
 					</>
 				)}
 				{!share && <SharedWithYou />}
+				{!share && status?.principal.isAdmin && <ServerPeople may={status.adminStrength} />}
 			</SettingsBody>
 			{inviting && (
 				<InviteDialog

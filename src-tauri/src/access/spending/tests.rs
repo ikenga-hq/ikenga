@@ -231,7 +231,7 @@ async fn what_a_terminal_cost_is_still_there_after_a_restart() {
     let total = |s: AccessStore| async move {
         let who = s.meta().owner_principal_id.unwrap().to_string();
         let mut conn = s.pool().acquire().await.unwrap();
-        stand(&mut conn, PERSON, &who, &month_of(now_ms()))
+        stand(&s, &mut conn, PERSON, &who, &month_of(now_ms()))
             .await
             .unwrap()
             .spent

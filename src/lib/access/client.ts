@@ -242,10 +242,49 @@ export const accessInviteRevoke = (inviteId: string) =>
 	invoke<Record<string, never>>('access_invite_revoke', { inviteId });
 export const accessSharesList = () => invoke<unknown[]>('access_shares_list', {});
 
+// ── everyone on the server (its owner only) ──────────────────────────────────
+
+/** `ended` from the People page; `off` on the server itself, which only
+ *  whoever runs it can undo. */
+export interface ServerPerson {
+	principalId: string;
+	username: string;
+	isAdmin: boolean;
+	isYou: boolean;
+	state: 'on' | 'ended' | 'off';
+	endedAt: number | null;
+	endedBy: string | null;
+	/** The parts of an ending that can fail, with `ended`: everything of theirs
+	 *  was seen to stop, */
+	workStopped: boolean;
+	/** none of their own keys and AI sign-ins is left on the server, */
+	keysRemoved: boolean;
+	removed: { savedKeys: number; givenKeys: number; signIns: string[] };
+	/** and none of their scheduled agents is on. How many were. */
+	agentsOff: boolean;
+	agents: number;
+	devices: number;
+	pendingInvites: number;
+	/** That work now. */
+	outsideLinks: number;
+	/** That stopped with an ending, and stay so. */
+	pausedLinks: number;
+	sharedProjects: { projectId: string; name: string; people: string[] }[];
+}
+
+export const accessPeopleList = () => invoke<{ people: ServerPerson[] }>('access_people_list', {});
+/** For somebody whose access has ended, tries again what wasn't done. */
+export const accessPeopleEnd = (principalId: string) =>
+	invoke<ServerPerson>('access_people_end', { principalId });
+/** The password they had is gone: they sign in with this one. */
+export const accessPeopleRestore = (principalId: string, password: string) =>
+	invoke<ServerPerson>('access_people_restore', { principalId, password });
+
 // ── outside file links (box-files WP-15 / WP-17) ─────────────────────────────
 
 export type FileLinkPreviewKind = 'pdf' | 'image' | 'text' | 'none';
-export type FileLinkState = 'live' | 'expired' | 'revoked' | 'locked';
+/** `paused`: its owner's access to the server ended. */
+export type FileLinkState = 'live' | 'expired' | 'revoked' | 'locked' | 'paused';
 
 export interface FileLinkView {
 	linkId: string;

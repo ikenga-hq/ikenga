@@ -199,7 +199,7 @@ function limitOf(line: SpendLine, scope: 'person' | 'agent', data: SpendingOverv
 		subjectId: line.id,
 		name: own ? 'you' : line.name || NO_NAME,
 		limitUsd: line.limit_usd,
-		source: line.limit_source,
+		source: line.limit_source === 'ended' ? null : line.limit_source,
 		defaultUsd: scope === 'person' ? data.defaults.person_usd : data.defaults.agent_usd,
 		spentUsd: line.spent_usd,
 		extraUsd: line.extra_usd,
@@ -308,6 +308,7 @@ function Bar({ line }: { line: SpendLine }) {
 
 function HowClose({ line }: { line: SpendLine }) {
 	if (allowed(line) === null) return null;
+	if (line.limit_source === 'ended') return <State tone="quiet">Access ended</State>;
 	switch (line.state) {
 		case 'reached':
 			return <State tone="failed">Limit reached</State>;
@@ -399,7 +400,7 @@ function Lines({
 				<ul aria-label={title} className="divide-y divide-border-soft">
 					{rows.map(({ line, scope }) => (
 						<li key={`${scope}:${line.id}`} data-spend-line={`${scope}:${line.id}`}>
-							{canChange ? (
+							{canChange && line.limit_source !== 'ended' ? (
 								<EditableLimit of={limitOf(line, scope, data)} onSaved={onChanged}>
 									{(button) => (
 										<Line line={line} scope={scope} me={data.me} alone={alone} button={button} />

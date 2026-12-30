@@ -76,6 +76,7 @@ impl ChildLauncher for DaemonLauncher {
             });
             Ok(LaunchedChild {
                 addr,
+                read_only: false,
                 process: Box::new(FakeProcess::default()),
             })
         })

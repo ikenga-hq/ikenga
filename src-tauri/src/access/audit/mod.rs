@@ -118,6 +118,12 @@ const KINDS: &[(&str, Category, bool)] = &[
     ("policy.owner_approval_changed", Category::People, true),
     ("ownership.offered", Category::People, true),
     ("ownership.accepted", Category::People, true),
+    // The People page: ending somebody's access must work while degraded;
+    // giving it back is a new grant.
+    ("person.access_ended", Category::People, false),
+    ("person.keys_removed", Category::People, false),
+    ("person.agents_off", Category::People, false),
+    ("person.access_restored", Category::People, true),
     // box-files WP-15 (06-file-links §8.1): outside file links. Creating one
     // is a new grant (gated); revoking must work while degraded (P-35).
     ("link.created", Category::People, true),
