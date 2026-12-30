@@ -317,8 +317,6 @@ struct Session {
     log_error: Option<String>,
 }
 
-/// Load a session and start its task, first closing whatever a previous
-/// process left open.
 /// The account of an engine that goes on with what another began: the person's
 /// own sign-in. `None` where there is nothing to choose.
 fn new_here(shared: &Shared, engine: &str, model: Option<&str>) -> Option<Account> {
@@ -334,6 +332,8 @@ fn shares(engines: &Engines, now: &str) -> Vec<String> {
     shared.map(|(engine, _)| engine.clone()).collect()
 }
 
+/// Load a session and start its task, first closing whatever a previous
+/// process left open.
 pub(super) async fn open(
     shared: Arc<Shared>,
     mut row: SessionRow,
@@ -1404,9 +1404,6 @@ impl Session {
             return look
                 .map(Some)
                 .map_err(|message| HostError::new(LIMIT_CODE, message));
-        }
-        if !self.driver.has_budget() {
-            return Ok(None);
         }
         // A person's own sign-in is in no limit. Only asked if that matters.
         if self.billing.is_none() && spending.limited() != Some(false) {
