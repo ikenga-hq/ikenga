@@ -91,6 +91,10 @@ pub(super) enum Command {
         model: String,
         reply: Reply<()>,
     },
+    SetEffort {
+        effort: Option<String>,
+        reply: Reply<()>,
+    },
     SwitchEngine {
         engine: String,
         model: Option<String>,
@@ -354,6 +358,7 @@ struct Session {
     engines: Engines,
     /// What to go back to if the engine refuses a change.
     before_model: Option<Option<String>>,
+    before_effort: Option<Option<String>>,
     before_mode: Option<String>,
     log_error: Option<String>,
     reach: Reach,
@@ -398,6 +403,7 @@ pub(super) async fn open(
             row.external_id = known.and_then(|k| k.external_id.clone());
             row.engine_id = engine.clone();
             row.model = model.clone();
+            row.effort = known.and_then(|k| k.effort.clone());
             row.account = match known {
                 Some(k) => k.account,
                 None => new_here(&shared, engine, model.as_deref()),
@@ -412,6 +418,9 @@ pub(super) async fn open(
     if stopped_skipping || super::parse_mode(&row.mode, driver.capabilities().modes).is_err() {
         row.mode = MODE_DEFAULT.to_string();
     }
+    // Nor a way onto the engine's command line.
+    let efforts = driver.capabilities().efforts;
+    row.effort = row.effort.filter(|e| efforts.contains(&e.as_str()));
     let (tx, commands) = mpsc::unbounded_channel();
     let (events_tx, events) = mpsc::channel(256);
     let (head, head_rx) = watch::channel(log.last_seq());
@@ -483,6 +492,7 @@ pub(super) async fn open(
         established: false,
         engines: Engines::default(),
         before_model: None,
+        before_effort: None,
         before_mode: None,
         log_error: None,
         reach: Reach::default(),
@@ -945,6 +955,7 @@ impl Session {
         let spec = StartSpec {
             cwd: self.row.cwd.clone(),
             model: self.row.model.clone(),
+            effort: self.effort(),
             mode: self.mode(),
             resume: self.row.external_id.clone(),
             attachments_dir: self.files.readable_dir(),
@@ -1971,10 +1982,12 @@ impl Session {
         } else {
             None
         };
+        let effort = self.effort();
         let chrome = self.with_chrome();
         let start = TerminalStart {
             cwd: &self.row.cwd,
             model: self.row.model.as_deref(),
+            effort: effort.as_deref(),
             mode: self.mode(),
             chrome,
             resume: external_id,
@@ -2184,6 +2197,11 @@ impl Session {
                         self.row.model = model;
                     }
                     self.emit(notice("model_refused", &message));
+                    self.changed().await;
+                }
+                "effort" => {
+                    self.row.effort = self.before_effort.take().flatten();
+                    self.emit(notice("effort_refused", &message));
                     self.changed().await;
                 }
                 "mode" => {
@@ -2554,6 +2572,9 @@ impl Session {
             Command::SetModel { reply, .. } if self.terminal.is_some() => {
                 let _ = reply.send(self.not_in_terminal());
             }
+            Command::SetEffort { reply, .. } if self.terminal.is_some() => {
+                let _ = reply.send(self.not_in_terminal());
+            }
             Command::SetMode { reply, .. } if self.terminal.is_some() => {
                 let _ = reply.send(self.not_in_terminal());
             }
@@ -2587,6 +2608,9 @@ impl Session {
                     self.set_model(model).await;
                 }
                 let _ = reply.send(r);
+            }
+            Command::SetEffort { effort, reply } => {
+                let _ = reply.send(self.set_effort(effort).await);
             }
             Command::SwitchEngine {
                 engine,
@@ -2675,6 +2699,8 @@ impl Session {
         }
         self.settle().await;
         self.before_model = Some(self.row.model.replace(model.clone()));
+        // If the new model refuses the effort, the one before is no better.
+        self.before_effort = None;
         if let Some(engine) = &self.engine {
             let _ = engine.set_model(&model);
         }
@@ -2682,6 +2708,36 @@ impl Session {
         event["model"] = json!(model);
         self.emit(event);
         self.changed().await;
+    }
+
+    /// What the engine is told: this conversation's own, or the person's usual.
+    fn effort(&self) -> Option<String> {
+        let own = self.row.effort.clone();
+        own.or_else(|| self.driver.usual_effort(&self.shared.env))
+    }
+
+    async fn set_effort(&mut self, effort: Option<String>) -> Result<(), HostError> {
+        // Asked here: another engine may have had it when this was sent.
+        if let Some(e) = &effort {
+            super::check_effort(e, self.driver.capabilities().efforts)?;
+        }
+        if self.row.effort == effort {
+            return Ok(());
+        }
+        self.settle().await;
+        let message = match &effort {
+            Some(e) => format!("Effort changed to {e}."),
+            None => "Effort is back to the default.".to_string(),
+        };
+        self.before_effort = Some(std::mem::replace(&mut self.row.effort, effort));
+        if let Some(engine) = &self.engine {
+            let _ = engine.set_effort(self.effort().as_deref());
+        }
+        let mut event = notice("effort_changed", &message);
+        event["effort"] = json!(self.row.effort);
+        self.emit(event);
+        self.changed().await;
+        Ok(())
     }
 
     // ── another engine ──────────────────────────────────────────────────
@@ -2755,6 +2811,7 @@ impl Session {
             cost_usd: self.engine_cost,
             established: self.established,
             model: self.row.model.clone(),
+            effort: self.row.effort.clone(),
             account: self.row.account,
         };
         let previous = json!({
@@ -2767,6 +2824,8 @@ impl Session {
         self.driver = driver;
         self.row.engine_id = engine;
         self.row.model = model;
+        // Each has its own words for it.
+        self.row.effort = known.effort;
         self.row.external_id = known.external_id;
         self.row.account = account;
         self.row.shares = shares(&self.engines, &self.row.engine_id);
@@ -2779,6 +2838,7 @@ impl Session {
             self.try_again = Some(Instant::now());
         }
         self.before_model = None;
+        self.before_effort = None;
         self.before_mode = None;
         self.starts_afresh();
 

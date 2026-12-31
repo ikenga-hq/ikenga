@@ -311,7 +311,7 @@ Added 2026-12-29 at the owner's request. Settings › Engines, "How Claude Code 
 | Setting | For | Goes in as |
 |---|---|---|
 | `claudeModel` | conversations and Claude terminals where none is chosen | `--model`. An alias becomes the model it stands for when the conversation is made, which it then keeps. A past session resumed in a terminal keeps its own |
-| `claudeEffort` | the same | `--effort`, read at each start |
+| `claudeEffort` | the same, unless the conversation has an effort of its own (§5.7) | `--effort`, read at each start |
 | `claudeConversationMode` | the New conversation screen | the mode it is opened with, by Claude's own names (`acceptEdits` is our `auto`, `auto` our `autoReview`) |
 | `claudeTerminalsAsk`, `claudeTerminalMode` | Claude terminals | `--dangerously-skip-permissions`, or `--permission-mode` if one is set |
 
@@ -356,6 +356,20 @@ It goes in front of the person's next message, never by itself: a switch starts 
 - What an engine learned from long output isn't passed on. It has to look again.
 - Whether somebody has the conversation open elsewhere (§8) is looked up for the engine that has it now, not for those that were left.
 
+### 5.7 Effort
+
+Added 2026-12-31 at the owner's request. How much the engine thinks can be chosen for one conversation, before it starts and at any time in it. The view shows it only for an engine whose capabilities list `efforts`.
+
+| Engine | Offers | Goes in as |
+|---|---|---|
+| Claude | `low` to `max` | `--effort` at a start, `apply_flag_settings` with `effortLevel` while it runs. Counts from its next request, also within a turn |
+| Codex | the same | `reasoning_effort` with each message; `model_reasoning_effort` in a terminal. What the model doesn't list is refused, with a notice |
+| OpenCode | nothing | each model has names of its own for it, which aren't read yet |
+
+- **`null` is the usual one**: for Claude what the settings say (§5.5), else what the model or the engine does by itself. Claude is then told the setting again, because taking the effort back also undoes `--effort`.
+- It is kept in `chi_cache.effort` and checked against `efforts` when it is read, because it ends up on a command line.
+- Each engine keeps its own when another takes over (§5.6).
+
 ### 5.8 Remote Control and Chrome
 
 `/remote-control` (or `/rc`) and `/chrome` belong to Claude's own screen. Typed into a Claude that runs as it does here, both answer "isn't available in this environment". An app turns them on in another way, so the host takes these messages itself (`Driver::own_command`, `session_host/session/reach.rs`) and no turn comes of them. Checked on Claude Code 2.1.358.
@@ -395,6 +409,7 @@ The path stays `/ws/chat/:id`. The current messages are replaced outright, becau
 | `cancel` | | `dispatch` |
 | `answer_question` | `request_id`, `answers` | `dispatch` |
 | `set_model` | `model` | `dispatch` |
+| `set_effort` | `effort`, one of the engine's `efforts`, or `null` for its usual one | `dispatch` |
 | `switch_engine` | `engine`, `model?` (without: its default; for Claude the model it had in this conversation, else the usual one, §5.5) | `dispatch` |
 | `set_mode` | `mode` | `approve` |
 

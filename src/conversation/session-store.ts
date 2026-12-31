@@ -522,6 +522,9 @@ export class SessionStore {
 			setModel: (model) => {
 				if (this.ready()) this.went(this.client.setModel(model));
 			},
+			setEffort: (effort) => {
+				if (this.ready()) this.went(this.client.setEffort(effort));
+			},
 			switchEngine: (engine, model) => {
 				if (this.ready()) this.went(this.client.switchEngine(engine, model));
 			},

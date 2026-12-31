@@ -11,7 +11,7 @@
 //! the engine or another device.
 //!
 //! Client → server: `attach`, `prompt`, `unqueue`, `release_queue`, `cancel`,
-//! `answer_question`, `set_model`, `switch_engine`, `set_mode`. `access::ws` says what each
+//! `answer_question`, `set_model`, `set_effort`, `switch_engine`, `set_mode`. `access::ws` says what each
 //! needs. Server → client: `hello`, `reset`, `event`, `state`, `queued`,
 //! `commands`, `ack`, `error`. Permission asks are NOT answered here but through
 //! `permission_decide`, which checks who may.
@@ -110,6 +110,10 @@ enum ClientMessage {
     },
     SetModel {
         model: String,
+    },
+    /// `null`: the engine's usual one.
+    SetEffort {
+        effort: Option<String>,
     },
     SwitchEngine {
         engine: String,
@@ -408,6 +412,10 @@ async fn act(
             .await
             .map(|()| json!({})),
         ClientMessage::SetModel { model } => session.set_model(&model).await.map(|()| json!({})),
+        ClientMessage::SetEffort { effort } => session
+            .set_effort(effort.as_deref())
+            .await
+            .map(|()| json!({})),
         ClientMessage::SetMode { mode } => {
             around.may_set_mode().await?;
             if super::skips_everything(&mode) && !around.may_skip_everything() {

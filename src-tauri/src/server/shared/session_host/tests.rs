@@ -270,6 +270,7 @@ fn new_session() -> NewSession {
         project_id: None,
         title: None,
         model: None,
+        effort: None,
         mode: None,
         account: None,
     }
@@ -845,6 +846,49 @@ async fn model_and_mode_changes_reach_the_engine_and_undo_when_refused() {
     assert_eq!(s.status.borrow().session.mode, "auto");
     let input = b.lines("input");
     assert!(input.iter().any(|l| l.contains(r#""mode":"acceptEdits""#)));
+}
+
+/// Its own effort goes before the usual one, at a start and while it runs,
+/// and each engine has its own.
+#[tokio::test]
+async fn a_conversations_effort_reaches_the_engine_and_stays_with_it() {
+    let b = Bench::new();
+    let file = crate::server::shared::settings::scope::personal_path(&b.work);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let usual = json!({ "engines": { "claudeEffort": "low" } });
+    std::fs::write(file, usual.to_string()).unwrap();
+    let host = with_second(b.host(quick()));
+    let mut new = new_session();
+    new.effort = Some("--dangerous".into());
+    assert_eq!(host.create(new).await.err().unwrap().code, "invalid_effort");
+    let mut new = new_session();
+    new.effort = Some("high".into());
+    let s = host.create(new).await.unwrap();
+    let now = || s.status.borrow().session.effort.clone();
+    assert_eq!(code(s.set_effort(Some("--yolo")).await), "invalid_effort");
+    says(&s, "a", "hello").await;
+    let start = b.lines("starts")[0].clone();
+    assert!(start.contains("--effort high"), "{start}");
+    assert!(!start.contains("--effort low"), "{start}");
+
+    let told = |level: &str| {
+        let wanted = format!(r#""effortLevel":"{level}""#);
+        b.lines("input").iter().any(|l| l.contains(&wanted))
+    };
+    s.set_effort(Some("max")).await.unwrap();
+    assert!(wait_for(|| async { told("max") }).await);
+    // Back to the usual one, which is the person's and not the model's.
+    s.set_effort(None).await.unwrap();
+    assert!(wait_for(|| async { told("low") }).await);
+    assert_eq!(now(), None);
+
+    s.set_effort(Some("medium")).await.unwrap();
+    switch(&s, "codex").await;
+    assert_eq!(now(), None, "another engine starts with its own");
+    switch(&s, "claude-code").await;
+    assert_eq!(now().as_deref(), Some("medium"));
+    let stored = store::get(&b.db, &s.id).await.unwrap().unwrap();
+    assert_eq!(stored.effort.as_deref(), Some("medium"));
 }
 
 fn asked(s: &SessionHandle) -> usize {
@@ -1438,6 +1482,7 @@ async fn a_conversation_goes_to_a_terminal_and_comes_back() {
     assert_eq!(code(prompt(&s, "x", "hi").await), "in_terminal");
     assert_eq!(code(s.set_mode("default").await), "in_terminal");
     assert_eq!(code(s.set_model("opus").await), "in_terminal");
+    assert_eq!(code(s.set_effort(Some("high")).await), "in_terminal");
     assert_eq!(code(s.archive(true).await), "in_terminal");
     assert_eq!(code(host.delete(&s.id).await), "in_terminal");
     assert_eq!(

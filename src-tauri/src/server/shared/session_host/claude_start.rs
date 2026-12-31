@@ -35,12 +35,10 @@ pub(super) fn model(env: &ChiEnv) -> Option<String> {
     known.or_else(|| schema::is_model_name(&set).then_some(set))
 }
 
-/// `--effort <level>`, or nothing for the model's own.
-pub(super) fn effort_args(env: &ChiEnv) -> Vec<String> {
-    match setting(env.default_cwd.as_deref(), "engines.claudeEffort") {
-        Some(e) if schema::CLAUDE_EFFORTS.contains(&e.as_str()) => vec!["--effort".into(), e],
-        _ => Vec::new(),
-    }
+/// The effort for a conversation that has none of its own, or `None` for the model's.
+pub(super) fn effort(env: &ChiEnv) -> Option<String> {
+    let set = setting(env.default_cwd.as_deref(), "engines.claudeEffort")?;
+    schema::CLAUDE_EFFORTS.contains(&set.as_str()).then_some(set)
 }
 
 /// Claude's own setting "Enabled by default" for Claude in Chrome. It follows

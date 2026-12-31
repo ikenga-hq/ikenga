@@ -45,6 +45,7 @@ const actions = () =>
 		stop: vi.fn(),
 		prepare: vi.fn(),
 		setModel: vi.fn(),
+		setEffort: vi.fn(),
 		switchEngine: vi.fn(),
 		setMode: vi.fn(),
 		archive: vi.fn(async () => {}),
@@ -316,6 +317,23 @@ describe('who can write', () => {
 		expect(v.actions.setModel).toHaveBeenCalledWith(expect.stringContaining('opus'));
 		again({ ...v, capabilities: { ...v.capabilities!, set_model: false, modes: [] } });
 		await waitFor(() => expect(screen.queryByRole('button', { name: /Model/ })).toBeNull());
+	});
+
+	it('sets the effort, for an engine that can be told', async () => {
+		const v = view({ session: row({ effort: 'high' }) });
+		v.capabilities = { ...v.capabilities!, efforts: ['low', 'high'] };
+		const again = show(v);
+		fireEvent.keyDown(button(/effort High/), { key: 'Enter' });
+		fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Low' }));
+		expect(v.actions.setEffort).toHaveBeenLastCalledWith('low');
+		fireEvent.keyDown(button(/effort High/), { key: 'Enter' });
+		fireEvent.click(await screen.findByRole('menuitemradio', { name: /^Default/ }));
+		expect(v.actions.setEffort).toHaveBeenLastCalledWith(null);
+		// OpenCode, or a server from before this.
+		again({ ...v, capabilities: { ...v.capabilities, efforts: undefined } });
+		fireEvent.keyDown(button(/Model Sonnet/), { key: 'Enter' });
+		await screen.findByRole('menuitemradio', { name: /Opus/ });
+		expect(screen.queryByText('Effort')).toBeNull();
 	});
 
 	it('offers another engine between turns, and says so while one runs', async () => {

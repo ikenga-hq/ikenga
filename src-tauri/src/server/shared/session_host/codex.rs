@@ -66,6 +66,9 @@ const WANTED: &[&str] = &[
     "features.goals=false",
 ];
 
+/// The ones that are only about thinking. A model can have fewer, and is asked.
+const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
 const NOT_WAITING: &str = "Codex is no longer waiting for this answer";
 const NOT_RUNNING: &str = "Codex is no longer running";
 const REFUSED: &str = "The person refused this.";
@@ -89,6 +92,7 @@ impl Driver for CodexDriver {
             questions: true,
             streaming: true,
             set_model: true,
+            efforts: EFFORTS,
             modes: &["plan", "default", "auto", "bypassPermissions"],
             images: true,
             history: false,
@@ -133,7 +137,7 @@ impl Driver for CodexDriver {
             let models = models(&server.rpc, false).await;
             server.end().await;
             match models {
-                Ok(models) if !models.is_empty() => Ok(models),
+                Ok(models) if !models.is_empty() => Ok(models.into_iter().map(|(m, _)| m).collect()),
                 Ok(_) => Err("Codex didn't list its models.".to_string()),
                 Err(e) => Err(format!("Codex didn't list its models: {e}")),
             }
@@ -169,7 +173,7 @@ impl Driver for CodexDriver {
                 chi_exec::resolve_engine("codex", &env.reporting_resolver(), start.cwd).await?;
             // It couldn't come back here.
             not_on_windows(&launch)?;
-            let args = terminal_args(start.resume, start.model);
+            let args = terminal_args(start.resume, start.model, start.effort);
             Ok(chi_exec::terminal_argv(&launch, &args, start.cwd))
         })
     }
@@ -196,7 +200,7 @@ fn not_on_windows(launch: &EngineLaunch) -> Result<(), String> {
 /// everything" can't be set there any more. This is the strictest it takes,
 /// in every mode, whatever the person's or the project's settings say:
 /// nothing it runs can write or reach the network until they allow it.
-fn terminal_args(resume: &str, model: Option<&str>) -> Vec<String> {
+fn terminal_args(resume: &str, model: Option<&str>, effort: Option<&str>) -> Vec<String> {
     let mut args = [
         "resume",
         resume,
@@ -215,6 +219,9 @@ fn terminal_args(resume: &str, model: Option<&str>) -> Vec<String> {
     .to_vec();
     if let Some(m) = model {
         args.extend(["--model".to_string(), m.to_string()]);
+    }
+    if let Some(e) = effort {
+        args.extend(["-c".to_string(), format!("model_reasoning_effort=\"{e}\"")]);
     }
     args
 }
@@ -508,13 +515,20 @@ async fn everything(
     Ok(all)
 }
 
-async fn models(rpc: &Rpc, hidden: bool) -> Result<Vec<String>, String> {
+/// Its models, and the efforts each takes.
+async fn models(rpc: &Rpc, hidden: bool) -> Result<Vec<(String, Vec<String>)>, String> {
     let wait = if hidden { MODELS_WAIT } else { START_WAIT };
     let params = json!({ "includeHidden": hidden });
     let all = everything(rpc, "model/list", params, wait).await?;
-    let names = all.iter().filter_map(|m| m["model"].as_str());
-    let names = names.filter(|m| super::check_model(m).is_ok());
-    Ok(names.map(str::to_string).collect())
+    let known = all.iter().filter_map(|m| {
+        let name = m["model"].as_str()?;
+        super::check_model(name).ok()?;
+        let efforts = m["supportedReasoningEfforts"].as_array();
+        let efforts = efforts.into_iter().flatten();
+        let efforts = efforts.filter_map(|e| Some(e["reasoningEffort"].as_str()?.to_string()));
+        Some((name.to_string(), efforts.collect()))
+    });
+    Ok(known.collect())
 }
 
 /// Codex's own word for how it is signed in. No key or token is in it.
@@ -581,6 +595,8 @@ impl Open {
 struct Shared {
     mode: AcpSessionMode,
     model: Option<String>,
+    /// `None`: what it would use by itself.
+    effort: Option<String>,
     translator: Translator,
     open: HashMap<String, Open>,
     /// Calls a person allowed, as they saw them. Codex asks again for most,
@@ -611,7 +627,8 @@ struct CodexProcess {
     /// What Codex would use by itself.
     model: String,
     effort: Value,
-    models: HashSet<String>,
+    /// What it has, and the efforts each takes. Empty: it didn't say.
+    models: HashMap<String, Vec<String>>,
     stopping: Arc<Notify>,
     exited: watch::Receiver<bool>,
 }
@@ -691,13 +708,15 @@ impl CodexProcess {
             place.cwd = cwd.to_string();
         }
         let model = field("model").as_str().unwrap_or_default().to_string();
-        let mut models: HashSet<String> = known.unwrap_or_default().into_iter().collect();
+        let mut models: HashMap<String, Vec<String>> =
+            known.unwrap_or_default().into_iter().collect();
         if !models.is_empty() {
-            models.insert(model.clone());
+            models.entry(model.clone()).or_default();
         }
         let shared = Arc::new(Mutex::new(Shared {
             mode: spec.mode,
             model: spec.model,
+            effort: spec.effort,
             translator: Translator::new(&thread, &place.cwd),
             open: HashMap::new(),
             allowed: HashMap::new(),
@@ -768,6 +787,8 @@ impl CodexProcess {
             let _ = exited_tx.send(true);
             out.send(DriverEvent::Exited { cause }).await;
         });
+        // It may have been chosen before Codex could be asked.
+        let _ = process.check_effort();
         Ok(process)
     }
 
@@ -776,6 +797,32 @@ impl CodexProcess {
             return Err(NOT_RUNNING.to_string());
         }
         self.jobs.send(job).map_err(|_| NOT_RUNNING.to_string())
+    }
+
+    /// Whether `model` can be told `effort`. One that Codex says nothing
+    /// about isn't kept from it.
+    fn takes(&self, model: &str, effort: &str) -> bool {
+        match self.models.get(model) {
+            Some(known) if !known.is_empty() => known.iter().any(|e| e == effort),
+            _ => true,
+        }
+    }
+
+    /// Say so when the model doesn't have the effort that was chosen, and
+    /// forget that.
+    fn check_effort(&self) -> Result<(), String> {
+        let mut s = lock(&self.shared);
+        let model = s.model.clone().unwrap_or_else(|| self.model.clone());
+        let refused = match &s.effort {
+            Some(e) if !self.takes(&model, e) => e.clone(),
+            _ => return Ok(()),
+        };
+        s.effort = None;
+        drop(s);
+        self.job(Job::Tell(vec![Out::Event(DriverEvent::ControlFailed {
+            what: "effort",
+            message: format!("{model} doesn't have the effort \"{refused}\"."),
+        })]))
     }
 
     fn rpc(&self) -> Result<Rpc, String> {
@@ -1124,16 +1171,16 @@ impl LiveEngine for CodexProcess {
                     None => p,
                 })
                 .collect();
-            let (mode, model) = {
+            let (mode, model, chosen) = {
                 let s = lock(&self.shared);
-                (s.mode, s.model.clone())
+                (s.mode, s.model.clone(), s.effort.clone())
             };
             let model = model.unwrap_or_else(|| self.model.clone());
-            // Another model may not know this one's.
-            let effort = if model == self.model {
-                self.effort.clone()
-            } else {
-                Value::Null
+            let effort = match chosen {
+                Some(e) if self.takes(&model, &e) => json!(e),
+                // Another model may not know this one's.
+                _ if model == self.model => self.effort.clone(),
+                _ => Value::Null,
             };
             let mut params = asking();
             params["threadId"] = json!(self.thread);
@@ -1207,14 +1254,20 @@ impl LiveEngine for CodexProcess {
 
     /// Counts from the next message.
     fn set_model(&self, model: &str) -> Result<(), String> {
-        if !self.models.is_empty() && !self.models.contains(model) {
+        if !self.models.is_empty() && !self.models.contains_key(model) {
             return self.job(Job::Tell(vec![Out::Event(DriverEvent::ControlFailed {
                 what: "model",
                 message: format!("Codex doesn't have the model {model}."),
             })]));
         }
         lock(&self.shared).model = Some(model.to_string());
-        Ok(())
+        self.check_effort()
+    }
+
+    /// Counts from the next message.
+    fn set_effort(&self, effort: Option<&str>) -> Result<(), String> {
+        lock(&self.shared).effort = effort.map(str::to_string);
+        self.check_effort()
     }
 
     fn set_mode(&self, mode: AcpSessionMode) -> Result<(), String> {
@@ -1272,7 +1325,7 @@ mod tests {
     /// its settings may allow anything, and these come before them.
     #[test]
     fn its_own_screen_starts_as_strict_as_it_can() {
-        let args = terminal_args("id", Some("gpt-5.5"));
+        let args = terminal_args("id", Some("gpt-5.5"), Some("high"));
         let after = |flag: &str| args[args.iter().position(|a| a == flag).unwrap() + 1].clone();
         assert_eq!(args[..2], ["resume", "id"]);
         assert_eq!(after("--sandbox"), "read-only");
@@ -1280,6 +1333,9 @@ mod tests {
         assert_eq!(after("-c"), "approvals_reviewer=\"user\"");
         assert_eq!(after("--model"), "gpt-5.5");
         assert!(args.contains(&"--no-daemon".to_string()));
-        assert!(!terminal_args("id", None).contains(&"--model".to_string()));
+        assert!(args.contains(&"model_reasoning_effort=\"high\"".to_string()));
+        let plain = terminal_args("id", None, None);
+        assert!(!plain.contains(&"--model".to_string()));
+        assert!(!plain.iter().any(|a| a.contains("effort")));
     }
 }

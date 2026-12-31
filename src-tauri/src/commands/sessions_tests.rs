@@ -136,6 +136,7 @@ impl Desk {
             project_id: None,
             title: None,
             model: None,
+            effort: None,
             mode: mode.map(str::to_string),
             account: None,
         };

@@ -9,6 +9,7 @@ import {
 	ChevronRight,
 	CircleHelp,
 	Cpu,
+	Gauge,
 	FileText,
 	Globe,
 	Info,
@@ -382,6 +383,8 @@ const CommandCard = memo(function CommandCard({ step }: { step: Step }) {
 
 const NOTICE_ICONS: Record<string, IconType> = {
 	model_changed: Cpu,
+	effort_changed: Gauge,
+	effort_refused: AlertTriangle,
 	mode_changed: SlidersHorizontal,
 	engine_changed: ArrowRightLeft,
 	resumed: RefreshCw,

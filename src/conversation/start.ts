@@ -72,13 +72,13 @@ export interface StartSettings {
 	/** Conversations are turned on. */
 	on: boolean;
 	/** What one with Claude starts with, the mode by the host's name for it. */
-	claude: Pick<ClaudeStart, 'model'> & { mode: string };
+	claude: Pick<ClaudeStart, 'model' | 'effort'> & { mode: string };
 }
 
 export async function startSettings(): Promise<StartSettings> {
 	const say = (on: boolean, start: ClaudeStart): StartSettings => ({
 		on,
-		claude: { model: start.model, mode: hostMode(start.conversationMode) },
+		claude: { model: start.model, effort: start.effort, mode: hostMode(start.conversationMode) },
 	});
 	try {
 		const { personal } = await readSettingsFile({ scope: 'personal', projectId: null });
@@ -107,6 +107,8 @@ export interface StartOptions {
 	projectId: string | null;
 	cwd: string | null;
 	model: string | null;
+	/** `null`: the engine's usual one. */
+	effort: string | null;
 	mode: string;
 	/** `null`: not asked, so the person's default. */
 	account: AiAccount | null;
@@ -121,6 +123,7 @@ export async function create(o: StartOptions, ahead = false): Promise<string> {
 		...(o.projectId ? { projectId: o.projectId } : {}),
 		...(o.cwd ? { cwd: o.cwd } : {}),
 		...(o.model ? { model: o.model } : {}),
+		...(o.effort ? { effort: o.effort } : {}),
 		...(o.account ? { account: o.account } : {}),
 		...(ahead ? { ahead } : {}),
 	});

@@ -4,15 +4,23 @@ import { useEffect, useState } from 'react';
 
 import { agentUnavailableText } from '@/lib/agent-unavailable';
 import { type DetectedAgent, detectAgents } from '@/lib/tauri-cmd';
+import { CLAUDE_EFFORTS } from '@/lib/settings/claude-start';
 import { SKIP } from './modes';
 
-/** What the server can hold a conversation with, and the modes each offers
- *  before one exists to ask (each driver's `capabilities` in
+/** What the server can hold a conversation with, and the modes and
+ *  efforts each offers before one exists to ask (each driver's `capabilities` in
  *  `session_host`). */
-export const ENGINES: Record<string, { modes: string[]; setModel: boolean }> = {
-	'claude-code': { modes: ['default', 'plan', 'auto', 'autoReview', SKIP], setModel: true },
-	opencode: { modes: ['default', 'plan', 'auto', SKIP], setModel: true },
-	codex: { modes: ['default', 'plan', 'auto', SKIP], setModel: true },
+export const ENGINES: Record<
+	string,
+	{ modes: string[]; setModel: boolean; efforts: readonly string[] }
+> = {
+	'claude-code': {
+		modes: ['default', 'plan', 'auto', 'autoReview', SKIP],
+		setModel: true,
+		efforts: CLAUDE_EFFORTS,
+	},
+	opencode: { modes: ['default', 'plan', 'auto', SKIP], setModel: true, efforts: [] },
+	codex: { modes: ['default', 'plan', 'auto', SKIP], setModel: true, efforts: CLAUDE_EFFORTS },
 };
 
 /** What to run in a terminal to sign in. */
