@@ -33,6 +33,7 @@ use crate::server::shared::chi_runner;
 use crate::server::shared::claude_launch::append_system_prompt_args;
 use crate::server::shared::claude_sessions;
 use crate::server::shared::service_access;
+use crate::server::shared::settings::schema;
 use crate::server::shared::spending::{claude_goes_elsewhere, Billing};
 
 /// Most of one text field kept in an event. The whole output is in Claude's
@@ -547,6 +548,7 @@ fn control_response(v: &Value) -> Vec<DriverEvent> {
         .and_then(|id| id.split('-').next())
     {
         Some("model") => "model",
+        Some("effort") => "effort",
         Some("mode") => "mode",
         Some("interrupt") => "interrupt",
         _ => return Vec::new(),
@@ -640,11 +642,16 @@ impl Driver for ClaudeDriver {
             questions: true,
             streaming: true,
             set_model: true,
+            efforts: schema::CLAUDE_EFFORTS,
             modes: &["plan", "default", "auto", "autoReview", "bypassPermissions"],
             images: true,
             history: false,
             open_in_terminal: true,
         }
+    }
+
+    fn usual_effort(&self, env: &ChiEnv) -> Option<String> {
+        claude_start::effort(env)
     }
 
     fn has_budget(&self) -> bool {
@@ -710,7 +717,9 @@ impl Driver for ClaudeDriver {
             }
             let note = spec.github.as_ref().map(|_| service_access::NOTE);
             args.extend(append_system_prompt_args(note));
-            args.extend(claude_start::effort_args(env));
+            if let Some(effort) = spec.effort {
+                args.extend(["--effort".to_string(), effort]);
+            }
             let mut cmd = chi_exec::engine_command(&launch, &args, &spec.cwd, true);
             if let Some(gateway) = &spec.gateway {
                 gateway.set(&mut cmd);
@@ -771,7 +780,9 @@ impl Driver for ClaudeDriver {
             if let Some(m) = chi_exec::chi_claude_model(start.model) {
                 args.extend(["--model".to_string(), m]);
             }
-            args.extend(claude_start::effort_args(env));
+            if let Some(effort) = start.effort {
+                args.extend(["--effort".to_string(), effort.to_string()]);
+            }
             if let Some(path) = start.settings {
                 args.extend(["--settings".to_string(), engine_path(path, in_wsl)]);
             }
@@ -1103,6 +1114,15 @@ impl LiveEngine for ClaudeProcess {
 
     fn set_model(&self, model: &str) -> Result<(), String> {
         self.control("model", json!({ "subtype": "set_model", "model": model }))
+    }
+
+    /// Counts from its next request, also within a turn. `null` takes back
+    /// `--effort` as well.
+    fn set_effort(&self, effort: Option<&str>) -> Result<(), String> {
+        self.control(
+            "effort",
+            json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": effort } }),
+        )
     }
 
     fn set_mode(&self, mode: AcpSessionMode) -> Result<(), String> {

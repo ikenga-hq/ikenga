@@ -22,6 +22,8 @@ pub struct SessionRow {
     pub cwd: String,
     pub project_id: Option<String>,
     pub model: Option<String>,
+    /// Chosen for this conversation. `None`: the engine's usual one.
+    pub effort: Option<String>,
     pub mode: String,
     pub state: LiveState,
     /// Why the session is failed or interrupted.
@@ -46,7 +48,7 @@ pub struct SessionRow {
 
 const COLUMNS: &str = "run_id, engine_id, external_id, title, cwd, project_id, model, mode, \
                        live_state, error, started_at, last_seen_at, archived_at, log_epoch, \
-                       account";
+                       account, effort";
 
 fn from_row(r: &sqlx::sqlite::SqliteRow) -> SessionRow {
     SessionRow {
@@ -56,6 +58,7 @@ fn from_row(r: &sqlx::sqlite::SqliteRow) -> SessionRow {
         cwd: r.get::<Option<String>, _>("cwd").unwrap_or_default(),
         project_id: r.get("project_id"),
         model: r.get("model"),
+        effort: r.get("effort"),
         mode: r
             .get::<Option<String>, _>("mode")
             .unwrap_or_else(|| "default".to_string()),
@@ -83,8 +86,8 @@ pub async fn insert(db: &PaDb, row: &SessionRow, output_path: &str) -> Result<()
         "INSERT INTO chi_cache (run_id, engine_id, brief, cwd, model, mode, status, output_path, \
              output_truncated, owner, started_at, last_seen_at, \
              session_mode, live_state, title, project_id, log_epoch, external_id, \
-             account) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'conversation', ?, ?, 'live', ?, ?, ?, ?, ?, ?)",
+             account, effort) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'conversation', ?, ?, 'live', ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.id)
     .bind(&row.engine_id)
@@ -102,6 +105,7 @@ pub async fn insert(db: &PaDb, row: &SessionRow, output_path: &str) -> Result<()
     .bind(&row.log_epoch)
     .bind(&row.external_id)
     .bind(row.account.map(Account::as_str))
+    .bind(&row.effort)
     .execute(&pool)
     .await
     .map_err(|e| format!("session insert: {e}"))?;
@@ -278,7 +282,7 @@ pub async fn update(db: &PaDb, row: &SessionRow) -> Result<(), String> {
     sqlx::query(
         "UPDATE chi_cache SET engine_id = ?, external_id = ?, title = ?, brief = ?, model = ?, mode = ?, \
              live_state = ?, status = ?, error = ?, archived_at = ?, log_epoch = ?, \
-             last_seen_at = ?, account = ?, \
+             last_seen_at = ?, account = ?, effort = ?, \
              ended_at = CASE WHEN ? THEN NULL ELSE ? END \
          WHERE run_id = ? AND session_mode = 'live'",
     )
@@ -295,6 +299,7 @@ pub async fn update(db: &PaDb, row: &SessionRow) -> Result<(), String> {
     .bind(&row.log_epoch)
     .bind(&row.last_seen_at)
     .bind(row.account.map(Account::as_str))
+    .bind(&row.effort)
     .bind(row.state.is_busy())
     .bind(&row.last_seen_at)
     .bind(&row.id)

@@ -198,6 +198,8 @@ export interface SessionActions {
 	decide(ask: Ask, allow: boolean): Promise<void>;
 	answer(question: Question, answers: Answers): void;
 	setModel(model: string): void;
+	/** `null`: the engine's usual one. */
+	setEffort(effort: string | null): void;
 	/** Go on with another engine; `null`: its default model. */
 	switchEngine(engine: string, model: string | null): void;
 	setMode(mode: string): void;

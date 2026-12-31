@@ -71,6 +71,8 @@ impl Driver for OpenCodeDriver {
             questions: true,
             streaming: true,
             set_model: true,
+            // Each model has names of its own for it.
+            efforts: &[],
             modes: &["plan", "default", "auto", "bypassPermissions"],
             images: true,
             history: false,

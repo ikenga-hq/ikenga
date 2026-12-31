@@ -309,6 +309,9 @@ export function Composer({ view, touch }: ComposerProps) {
 								model={session.model}
 								canSetModel={capabilities.set_model}
 								onModel={actions.setModel}
+								effort={session.effort ?? null}
+								efforts={capabilities.efforts ?? []}
+								onEffort={actions.setEffort}
 								mode={session.mode}
 								modes={capabilities.modes}
 								modeBlocked={(m) => {

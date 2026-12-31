@@ -104,6 +104,8 @@ pub struct Kept {
     pub cost_usd: Option<f64>,
     pub established: bool,
     pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
     /// What it runs on.
     #[serde(default)]
     pub account: Option<Account>,

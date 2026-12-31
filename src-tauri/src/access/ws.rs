@@ -135,6 +135,7 @@ mod tests {
             r#"{"type":"release_queue"}"#,
             r#"{"type":"answer_question","request_id":"r","answers":{}}"#,
             r#"{"type":"set_model","model":"m"}"#,
+            r#"{"type":"set_effort","effort":"high"}"#,
             r#"{"type":"switch_engine","engine":"codex","model":"m"}"#,
             r#"{"type":"from_the_future"}"#,
             r#"{"type":7}"#,

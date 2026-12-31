@@ -30,6 +30,8 @@ export interface SessionRow {
 	cwd: string;
 	project_id: string | null;
 	model: string | null;
+	/** Chosen for this conversation; `null` or absent: the engine's usual one. */
+	effort?: string | null;
 	mode: string;
 	state: SessionState;
 	/** Why it is failed, interrupted or paused. */
@@ -51,6 +53,9 @@ export interface SessionCapabilities {
 	questions: boolean;
 	streaming: boolean;
 	set_model: boolean;
+	/** How much it can be told to think, least first. Empty, or absent from an
+	 *  older server: it can't be told. */
+	efforts?: string[];
 	modes: string[];
 	images: boolean;
 	history: boolean;
@@ -397,6 +402,11 @@ export class ChatWebSocketClient {
 
 	setModel(model: string): boolean {
 		return this.send({ type: 'set_model', model });
+	}
+
+	/** `null`: the engine's usual one. */
+	setEffort(effort: string | null): boolean {
+		return this.send({ type: 'set_effort', effort });
 	}
 
 	/** Go on with another engine; `null`: its default model. */

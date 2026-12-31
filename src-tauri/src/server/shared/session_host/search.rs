@@ -291,6 +291,7 @@ mod tests {
                 cwd: env.default_cwd.clone().unwrap().to_string_lossy().into(),
                 project_id: None,
                 model: None,
+                effort: None,
                 mode: "default".into(),
                 state: LiveState::Parked,
                 error: None,

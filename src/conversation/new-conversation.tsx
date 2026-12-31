@@ -113,6 +113,7 @@ export function NewConversation({
 	const [picked, setPicked] = useState<string | null>(null);
 	/** Chosen here. `null`: as the settings say. */
 	const [ownModel, setModel] = useState<string | null>(null);
+	const [effort, setEffort] = useState<string | null>(null);
 	const [ownMode, setMode] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<{ code: string; message: string } | null>(null);
@@ -209,6 +210,7 @@ export function NewConversation({
 		projectId: where?.id ?? null,
 		cwd: where?.root ?? null,
 		model,
+		effort,
 		mode,
 		account: paid.account,
 	};
@@ -379,6 +381,7 @@ export function NewConversation({
 									onChange={(e) => {
 										setPicked(e.target.value);
 										setModel(null);
+										setEffort(null);
 										setMode(null);
 									}}
 								>
@@ -455,6 +458,10 @@ export function NewConversation({
 									model={model}
 									canSetModel={ENGINES[engine]?.setModel ?? false}
 									onModel={setModel}
+									effort={effort}
+									efforts={ENGINES[engine]?.efforts ?? []}
+									usualEffort={usual?.effort}
+									onEffort={setEffort}
 									mode={mode}
 									modes={ENGINES[engine]?.modes ?? []}
 									modeBlocked={modeBlocked}

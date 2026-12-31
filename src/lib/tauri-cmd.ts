@@ -5946,6 +5946,8 @@ export async function sessionCreate(opts: {
 	projectId?: string;
 	title?: string;
 	model?: string;
+	/** Absent: the engine's usual one. */
+	effort?: string;
 	mode?: string;
 	/** Claude, Codex and OpenCode. Absent: the person's default. */
 	account?: AiAccount;

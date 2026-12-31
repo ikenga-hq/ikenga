@@ -406,6 +406,8 @@ pub struct NewSession {
     pub project_id: Option<String>,
     pub title: Option<String>,
     pub model: Option<String>,
+    /// `None`: the engine's usual one.
+    pub effort: Option<String>,
     pub mode: Option<String>,
     /// `None`: the person's default.
     pub account: Option<Account>,
@@ -548,8 +550,10 @@ impl SessionHost {
         ahead: bool,
     ) -> Result<Arc<SessionHandle>, HostError> {
         let env = &self.shared.env;
-        let offered = self.shared.driver(&new.engine_id)?.capabilities().modes;
-        let mode = parse_mode(new.mode.as_deref().unwrap_or("default"), offered)?;
+        let offered = self.shared.driver(&new.engine_id)?.capabilities();
+        let mode = parse_mode(new.mode.as_deref().unwrap_or("default"), offered.modes)?;
+        let effort = new.effort.as_deref();
+        let effort = effort.map(|e| check_effort(e, offered.efforts)).transpose()?;
         // Never taken from the database, so it is chosen once it is open.
         let skip = mode == AcpSessionMode::BypassPermissions;
         let mode = if skip { Default::default() } else { mode };
@@ -591,6 +595,7 @@ impl SessionHost {
             cwd,
             project_id,
             model,
+            effort,
             mode: mode.as_acp_id().to_string(),
             state: if external_id.is_some() {
                 LiveState::Parked
@@ -707,6 +712,7 @@ impl SessionHost {
             // Theirs may be longer than ours can be.
             title: found.title.map(|t| t.chars().take(200).collect()),
             model: None,
+            effort: None,
             mode: None,
             account: self.began_with(engine_id, external_id).await?,
         };
@@ -1005,6 +1011,13 @@ impl SessionHandle {
         self.call(|reply| Command::SetModel { model, reply }).await
     }
 
+    /// `None`: the engine's usual one.
+    pub async fn set_effort(&self, effort: Option<&str>) -> Result<(), HostError> {
+        let effort = effort.map(str::to_string);
+        self.call(|reply| Command::SetEffort { effort, reply })
+            .await
+    }
+
     /// Go on with another engine (docs/chat/spec.md §5.6). Between turns
     /// only. `model`: `None` for the one it starts with by itself.
     pub async fn switch_engine(
@@ -1105,6 +1118,17 @@ pub fn not_from_here() -> HostError {
         "Skipping all permissions can't be turned on from a linked device. \
          Do it on the computer that runs Ikenga.",
     )
+}
+
+/// One the engine offers: it ends up on a command line.
+fn check_effort(effort: &str, offered: &[&str]) -> Result<String, HostError> {
+    if offered.contains(&effort) {
+        return Ok(effort.to_string());
+    }
+    Err(HostError::new(
+        "invalid_effort",
+        "This engine doesn't have that effort.",
+    ))
 }
 
 /// A model name, never something the engine could read as a flag.

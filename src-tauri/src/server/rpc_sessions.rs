@@ -104,7 +104,7 @@ fn check_cwd(state: &AppState, cwd: Option<&str>) -> Result<(), HostError> {
 
 const ID: &[&str] = &["sessionId", "session_id"];
 
-/// `{engineId?, cwd?, projectId?, title?, model?, mode?, account?, ahead?}` →
+/// `{engineId?, cwd?, projectId?, title?, model?, effort?, mode?, account?, ahead?}` →
 /// the session row.
 /// Starts no engine: the first prompt does. `ahead`: that is being written
 /// (`SessionHost::create_ahead`).
@@ -119,6 +119,7 @@ pub(super) async fn create(state: &AppState, ctx: Option<&AccessCtx>, args: &Val
             project_id: get(&["projectId", "project_id"])?,
             title: get(&["title"])?,
             model: get(&["model"])?,
+            effort: get(&["effort"])?,
             mode: get(&["mode"])?,
             account: Account::option(get(&["account"])?.as_deref()).map_err(bad)?,
         };

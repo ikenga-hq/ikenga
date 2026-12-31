@@ -327,6 +327,19 @@ describe('NewConversation', () => {
 			expect(sent()).toMatchObject({ mode: 'auto', model: findModel('opus')?.id });
 		});
 
+		it('says the usual effort, and sends only one that was chosen', async () => {
+			usual({ claudeEffort: 'high' });
+			await open();
+			fireEvent.keyDown(screen.getByRole('button', { name: /^Model/ }), { key: 'Enter' });
+			const kept = await screen.findByRole('menuitemradio', { name: /^Default/ });
+			expect(kept.textContent).toContain('High, as set in Settings');
+			fireEvent.click(screen.getByRole('menuitemradio', { name: 'Max' }));
+			expect(screen.getByRole('button', { name: /effort Max/ })).toBeTruthy();
+			write('Fix it');
+			await start();
+			expect(sent()).toMatchObject({ effort: 'max' });
+		});
+
 		it('says that it skips everything, has the way back, and only a person starts it', async () => {
 			usual(skips);
 			outside.access.mockResolvedValue(signedIn);

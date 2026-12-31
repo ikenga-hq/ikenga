@@ -1,4 +1,4 @@
-// The model and the mode, as far as the engine lets them change
+// The model, the effort and the mode, as far as the engine lets them change
 // (docs/chat/spec.md §5): what it can't do is absent, what this person can't do
 // stays, with the reason.
 import { ShieldOff, SlidersHorizontal } from 'lucide-react';
@@ -23,6 +23,7 @@ import {
 import { cn } from '@/components/ui/utils';
 import { defaultModelForRole, findModel } from '@/lib/model-catalog';
 import { personOnly } from '@/lib/person-only';
+import { EFFORT_NAMES } from '@/lib/settings/claude-start';
 import type { AiAccount } from '@/lib/tauri-cmd';
 import { byProvider, modelName, useEngineModels } from './engine-models';
 import { companyOf, ENGINES, useEngines, whyNot } from './engines';
@@ -33,6 +34,8 @@ import { useSheet } from './use-sheet';
 
 const ORDER = Object.keys(MODES);
 
+const effortName = (effort: string) => EFFORT_NAMES[effort] ?? effort;
+
 export function EngineMenu({
 	engine,
 	cwd,
@@ -40,6 +43,10 @@ export function EngineMenu({
 	model,
 	canSetModel,
 	onModel,
+	effort = null,
+	efforts = [],
+	usualEffort,
+	onEffort,
 	mode,
 	modes,
 	modeBlocked,
@@ -57,6 +64,13 @@ export function EngineMenu({
 	model: string | null;
 	canSetModel: boolean;
 	onModel: (model: string) => void;
+	/** `null`: the engine's usual one. */
+	effort?: string | null;
+	/** What this engine can be told. None: it isn't offered. */
+	efforts?: readonly string[];
+	/** What the usual one is, where that is known. */
+	usualEffort?: string | null;
+	onEffort?: (effort: string | null) => void;
 	mode: string;
 	modes: readonly string[];
 	/** Why this person can't choose a mode, or `null`. */
@@ -88,10 +102,12 @@ export function EngineMenu({
 	const models = using && listed.length && !listed.includes(using) ? [using, ...listed] : listed;
 	const note = canSetModel ? known.note : null;
 	const offered = [...modes].sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));
-	if (!canSetModel && offered.length === 0 && !others) return null;
+	const thinks = efforts.length > 0 && !!onEffort;
+	if (!canSetModel && !thinks && offered.length === 0 && !others) return null;
 
 	// Another engine's default is its own affair: it isn't named until chosen.
 	const current = canSetModel ? (using ? modelName(using) : 'Default model') : null;
+	const chosen = thinks && effort ? effortName(effort) : null;
 	const inMode = offered.length > 0 ? modeName(mode) : null;
 	const choose = (m: string) => {
 		if (m === mode || modeBlocked(m)) return;
@@ -139,6 +155,33 @@ export function EngineMenu({
 					))}
 				</DropdownMenuRadioGroup>
 			)}
+		</>
+	);
+	const effortPart = (
+		<>
+			<DropdownMenuLabel>Effort</DropdownMenuLabel>
+			<DropdownMenuRadioGroup
+				value={effort ?? ''}
+				onValueChange={(e) => e !== (effort ?? '') && onEffort?.(e || null)}
+			>
+				<DropdownMenuRadioItem value="">
+					<span>
+						Default
+						<small>
+							{usualEffort
+								? `${effortName(usualEffort)}, as set in Settings`
+								: claude
+									? 'As set in Settings, or the model’s own'
+									: `As ${engineName(engine)} is set up`}
+						</small>
+					</span>
+				</DropdownMenuRadioItem>
+				{efforts.map((e) => (
+					<DropdownMenuRadioItem key={e} value={e}>
+						{effortName(e)}
+					</DropdownMenuRadioItem>
+				))}
+			</DropdownMenuRadioGroup>
 		</>
 	);
 	const modePart = (
@@ -193,12 +236,14 @@ export function EngineMenu({
 				))}
 		</>
 	);
-	const parts = [
-		(models.length > 0 || note) && modelPart,
-		otherPart,
-		offered.length > 0 && modePart,
-	].filter(Boolean);
-	if (loads) parts.reverse();
+	const withModels = (models.length > 0 || note) && modelPart;
+	const withEffort = thinks && effortPart;
+	const withModes = offered.length > 0 && modePart;
+	const parts = (
+		loads
+			? [withModes, withEffort, otherPart, withModels]
+			: [withModels, withEffort, otherPart, withModes]
+	).filter(Boolean);
 	const name = engineName(engine);
 	return (
 		<>
@@ -246,7 +291,11 @@ export function EngineMenu({
 						look="ghost"
 						className={cn('cvw-engine', mode === SKIP && 'skips')}
 						aria-label={
-							[current && (using ? `Model ${current}` : current), inMode && `mode ${inMode}`]
+							[
+								current && (using ? `Model ${current}` : current),
+								chosen && `effort ${chosen}`,
+								inMode && `mode ${inMode}`,
+							]
 								.filter(Boolean)
 								.join(', ') || 'Continue with another engine'
 						}
@@ -257,6 +306,7 @@ export function EngineMenu({
 							<SlidersHorizontal aria-hidden="true" />
 						)}
 						{current && <span>{current}</span>}
+						{chosen && <span>{chosen}</span>}
 						{inMode && <span className="mode">{MODES[mode]?.short ?? inMode}</span>}
 					</Btn>
 				</DropdownMenuTrigger>
