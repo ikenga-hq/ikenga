@@ -42,3 +42,15 @@ pub(super) fn effort_args(env: &ChiEnv) -> Vec<String> {
         _ => Vec::new(),
     }
 }
+
+/// Claude's own setting "Enabled by default" for Claude in Chrome. It follows
+/// that by itself only in a terminal; every other app has to ask for it.
+pub(super) fn chrome(env: &ChiEnv) -> bool {
+    let Some(home) = env.default_cwd.as_deref() else {
+        return false;
+    };
+    std::fs::read(home.join(".claude.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .is_some_and(|all| all["claudeInChromeDefaultEnabled"] == true)
+}

@@ -20,8 +20,8 @@ use tokio::sync::{mpsc, watch};
 
 use super::claude_start;
 use super::driver::{
-    Driver, DriverCaps, DriverEvent, EventSink, Found, LiveEngine, StartSpec, TerminalStart,
-    TurnEnd,
+    Browser, Driver, DriverCaps, DriverEvent, EventSink, Found, LiveEngine, OwnCommand, StartSpec,
+    TerminalStart, TurnEnd,
 };
 use super::files::{self, Attachment};
 use super::terminal::{claude_registry, Procs};
@@ -194,6 +194,16 @@ pub struct Translator {
     streamed: HashMap<String, Streamed>,
     /// Question tool calls: shown as questions, not as tool calls.
     questions: HashSet<String>,
+    remote: Arc<Remote>,
+}
+
+/// What tells a message from another device from one that Ikenga sent: Claude
+/// repeats both.
+#[derive(Default)]
+struct Remote {
+    on: AtomicBool,
+    /// The ids of Ikenga's own that weren't repeated yet.
+    sent: Mutex<HashSet<String>>,
 }
 
 impl Translator {
@@ -270,6 +280,14 @@ impl Translator {
                         "message": clip(text).0,
                     })));
                 }
+            }
+            // The connection to the other device gave up.
+            Some("bridge_state")
+                if v["state"] == "failed"
+                    && v["failure_kind"].as_str().is_none_or(|k| k == "terminal") =>
+            {
+                let why = v["detail"].as_str().unwrap_or("The connection was lost.");
+                out.push(DriverEvent::Remote(Err(clip(why).0.to_string())));
             }
             _ => {}
         }
@@ -388,12 +406,22 @@ impl Translator {
         Some(DriverEvent::Event(update))
     }
 
-    /// Only tool results: a user message echoed back (`isReplay`) is the
-    /// prompt the host already logged, and any other text is Claude talking
-    /// to itself ("[Request interrupted by user]").
+    /// Only tool results, and what a person sent from another device: any
+    /// other user message echoed back (`isReplay`) is the prompt the host
+    /// already logged, and any other text is Claude talking to itself
+    /// ("[Request interrupted by user]").
     fn user(&mut self, v: &Value) -> Vec<DriverEvent> {
         let parent = v.get("parent_tool_use_id").and_then(Value::as_str);
         let mut out = Vec::new();
+        if v["isReplay"] == true {
+            let ours = v["uuid"]
+                .as_str()
+                .is_some_and(|id| lock(&self.remote.sent).remove(id));
+            if !ours && self.remote.on.load(Ordering::SeqCst) {
+                let text = from_remote(v);
+                out.extend(text.map(|text| DriverEvent::FromRemote { text }));
+            }
+        }
         for block in v["message"]["content"].as_array().into_iter().flatten() {
             if block["type"] != "tool_result" {
                 continue;
@@ -538,14 +566,28 @@ const CONTROL_PREFIX: &str = "ikenga-";
 
 fn control_response(v: &Value) -> Vec<DriverEvent> {
     let res = &v["response"];
-    if res["subtype"] != "error" {
-        return Vec::new();
-    }
-    let what = match res["request_id"]
+    let asked = res["request_id"]
         .as_str()
         .and_then(|id| id.strip_prefix(CONTROL_PREFIX))
-        .and_then(|id| id.split('-').next())
-    {
+        .and_then(|id| id.split('-').next());
+    let refused = (res["subtype"] == "error").then(|| {
+        let why = res["error"].as_str().unwrap_or("refused");
+        clip(why).0.to_string()
+    });
+    match (asked, &refused) {
+        (Some("remote"), _) => {
+            let on = refused.map_or_else(|| Ok(remote_url(&res["response"])), Err);
+            return vec![DriverEvent::Remote(on)];
+        }
+        (Some("chrome"), Some(why)) => {
+            let why = why.clone();
+            return vec![DriverEvent::Browser(Browser::Unavailable { why })];
+        }
+        (Some("chrome"), None) => return vec![DriverEvent::Browser(browser(&res["response"]))],
+        (_, None) => return Vec::new(),
+        _ => {}
+    }
+    let what = match asked {
         Some("model") => "model",
         Some("mode") => "mode",
         Some("interrupt") => "interrupt",
@@ -553,10 +595,108 @@ fn control_response(v: &Value) -> Vec<DriverEvent> {
     };
     vec![DriverEvent::ControlFailed {
         what,
-        message: clip(res["error"].as_str().unwrap_or("refused"))
-            .0
-            .to_string(),
+        message: refused.unwrap_or_default(),
     }]
+}
+
+/// Where the conversation is on claude.ai.
+fn remote_url(answer: &Value) -> Option<String> {
+    let there = ["session_url", "connect_url"]
+        .iter()
+        .find_map(|k| answer[*k].as_str())
+        .map(str::to_string)
+        .or_else(|| {
+            let id = answer["bridge_session_id"].as_str()?;
+            Some(format!("https://claude.ai/code/{id}"))
+        });
+    there.filter(|url| url.starts_with("https://"))
+}
+
+fn browser(found: &Value) -> Browser {
+    let unavailable = |why: &str| Browser::Unavailable { why: why.into() };
+    let missing = |why: &str, link: &str| Browser::Missing {
+        why: why.into(),
+        link: found["urls"][link]
+            .as_str()
+            .filter(|url| url.starts_with("https://"))
+            .map(str::to_string),
+    };
+    if found["connected"] == true {
+        Browser::Connected
+    } else if found["allowed"] == false {
+        unavailable("Your organization has turned Claude in Chrome off.")
+    } else if found["wsl"] == true {
+        unavailable("Claude can't use Chrome from WSL.")
+    } else if found["subscriber"] == false {
+        unavailable(
+            "Claude can only use Chrome when it is signed in with a claude.ai plan. Run `claude` \
+             in a terminal and type /login there.",
+        )
+    } else if found["installed"] == false {
+        missing(
+            "The Claude extension wasn't found in your browser. Install it, then restart the \
+             browser.",
+            "install",
+        )
+    } else {
+        missing(
+            "Your browser isn't connected yet. Open it, and check that the Claude extension there \
+             is signed in to the same account.",
+            "reconnect",
+        )
+    }
+}
+
+/// What the person wrote on the other device. `None`: nobody wrote it.
+fn from_remote(v: &Value) -> Option<String> {
+    let by_a_person = v["origin"]["kind"].as_str().is_none_or(|k| k == "human");
+    if !by_a_person || v["isSynthetic"] == true {
+        return None;
+    }
+    let content = &v["message"]["content"];
+    let text = match content.as_str() {
+        Some(text) => text.to_string(),
+        None => {
+            let blocks = content.as_array()?.iter();
+            let texts: Vec<&str> = blocks.filter_map(|b| b["text"].as_str()).collect();
+            texts.join("\n")
+        }
+    };
+    let inside = |tag: &str| {
+        let (_, rest) = text.split_once(&format!("<{tag}>"))?;
+        Some(rest.split_once(&format!("</{tag}>"))?.0.trim())
+    };
+    if text.starts_with("<command-") {
+        let command = inside("command-name")?;
+        let args = inside("command-args").unwrap_or_default();
+        return Some(format!("{command} {args}").trim().to_string());
+    }
+    // What a command printed.
+    let printed = text.starts_with("<local-command-");
+    (!printed && !text.trim().is_empty()).then(|| clip(&text).0.to_string())
+}
+
+/// `/remote-control` and `/chrome` are for Claude's own screen: in the way it
+/// runs here it refuses them typed, and takes them from the app instead.
+pub(super) fn own_command(message: &str) -> Option<OwnCommand> {
+    let message = message.trim();
+    let (word, rest) = match message.split_once(char::is_whitespace) {
+        Some((word, rest)) => (word, rest.trim()),
+        None => (message, ""),
+    };
+    match (word, rest) {
+        ("/remote-control" | "/rc", name) => Some(OwnCommand::RemoteControl {
+            name: name
+                .lines()
+                .next()
+                .filter(|n| !n.is_empty())
+                .map(|n| n.chars().take(100).collect()),
+        }),
+        ("/chrome", "") => Some(OwnCommand::Chrome { on: None }),
+        ("/chrome", "on") => Some(OwnCommand::Chrome { on: Some(true) }),
+        ("/chrome", "off") => Some(OwnCommand::Chrome { on: Some(false) }),
+        _ => None,
+    }
 }
 
 const OUT_OF_BUDGET: &str = "Claude stopped here because the spending limit is close. \
@@ -647,6 +787,14 @@ impl Driver for ClaudeDriver {
         }
     }
 
+    fn own_command(&self, message: &str) -> Option<OwnCommand> {
+        own_command(message)
+    }
+
+    fn chrome_by_default(&self, env: &ChiEnv) -> bool {
+        claude_start::chrome(env)
+    }
+
     fn has_budget(&self) -> bool {
         true
     }
@@ -707,6 +855,9 @@ impl Driver for ClaudeDriver {
             }
             if let Some(usd) = spec.max_budget_usd {
                 args.extend(["--max-budget-usd".to_string(), format!("{usd:.4}")]);
+            }
+            if spec.chrome {
+                args.push("--chrome".to_string());
             }
             let note = spec.github.as_ref().map(|_| service_access::NOTE);
             args.extend(append_system_prompt_args(note));
@@ -770,6 +921,9 @@ impl Driver for ClaudeDriver {
                 .to_vec();
             if let Some(m) = chi_exec::chi_claude_model(start.model) {
                 args.extend(["--model".to_string(), m]);
+            }
+            if start.chrome {
+                args.push("--chrome".to_string());
             }
             args.extend(claude_start::effort_args(env));
             if let Some(path) = start.settings {
@@ -890,8 +1044,14 @@ struct ClaudeProcess {
     in_wsl: bool,
     /// Everything is allowed that doesn't need a person.
     skip: Arc<AtomicBool>,
+    remote: Arc<Remote>,
     exited: watch::Receiver<bool>,
 }
+
+/// How often to look again for a browser that is still connecting, and how
+/// long between.
+const BROWSER_LOOKS: u32 = 5;
+const BROWSER_LOOK_AGAIN: Duration = Duration::from_secs(1);
 
 impl ClaudeProcess {
     fn run(engine: chi_exec::EngineChild, in_wsl: bool, skip: bool, out: EventSink) -> Self {
@@ -912,9 +1072,15 @@ impl ClaudeProcess {
         let reply = input.downgrade();
         let skip = Arc::new(AtomicBool::new(skip));
         let skipping = skip.clone();
+        let remote: Arc<Remote> = Default::default();
+        let translating = remote.clone();
         tokio::spawn(async move {
             let stderr_tail = chi_exec::log_stderr("claude", stderr);
-            let mut translator = Translator::default();
+            let mut translator = Translator {
+                remote: translating,
+                ..Translator::default()
+            };
+            let mut looks = 0;
             let mut lines = BufReader::new(stdout).lines();
             let mut gone = false;
             loop {
@@ -961,6 +1127,19 @@ impl ClaudeProcess {
                             }
                             continue;
                         }
+                        // It connects while it starts, which takes a moment.
+                        DriverEvent::Browser(Browser::Missing { .. }) if looks < BROWSER_LOOKS => {
+                            looks += 1;
+                            let reply = reply.clone();
+                            tokio::spawn(async move {
+                                tokio::time::sleep(BROWSER_LOOK_AGAIN).await;
+                                if let Some(tx) = reply.upgrade() {
+                                    let _ = tx.send(line_of(&look_for_browser()));
+                                }
+                            });
+                            continue;
+                        }
+                        DriverEvent::Browser(_) => looks = 0,
                         DriverEvent::Ask {
                             request_id, input, ..
                         } => {
@@ -1004,6 +1183,7 @@ impl ClaudeProcess {
             pid,
             in_wsl,
             skip,
+            remote,
             exited,
         }
     }
@@ -1016,11 +1196,7 @@ impl ClaudeProcess {
     }
 
     fn control(&self, name: &str, request: Value) -> Result<(), String> {
-        self.write(&json!({
-            "type": "control_request",
-            "request_id": format!("{CONTROL_PREFIX}{name}-{}", uuid::Uuid::new_v4()),
-            "request": request,
-        }))
+        self.write(&control(name, request))
     }
 
     fn respond(&self, request_id: &str, response: Value) -> Result<(), String> {
@@ -1036,6 +1212,18 @@ impl ClaudeProcess {
 
 pub(super) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn control(name: &str, request: Value) -> Value {
+    json!({
+        "type": "control_request",
+        "request_id": format!("{CONTROL_PREFIX}{name}-{}", uuid::Uuid::new_v4()),
+        "request": request,
+    })
+}
+
+fn look_for_browser() -> Value {
+    control("chrome", json!({ "subtype": "get_chrome_dialog" }))
 }
 
 fn answer_to(request_id: &str, response: Value) -> Value {
@@ -1065,8 +1253,11 @@ impl LiveEngine for ClaudeProcess {
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let content = user_message(text, attachments, self.in_wsl).await;
+            let id = uuid::Uuid::new_v4().to_string();
+            lock(&self.remote.sent).insert(id.clone());
             self.write(&json!({
                 "type": "user",
+                "uuid": id,
                 "message": { "role": "user", "content": content },
             }))
         })
@@ -1103,6 +1294,20 @@ impl LiveEngine for ClaudeProcess {
 
     fn set_model(&self, model: &str) -> Result<(), String> {
         self.control("model", json!({ "subtype": "set_model", "model": model }))
+    }
+
+    fn set_remote(&self, on: bool, name: Option<&str>) -> Result<(), String> {
+        self.remote.on.store(on, Ordering::SeqCst);
+        let mut request = json!({ "subtype": "remote_control", "enabled": on });
+        if let Some(name) = name.filter(|_| on) {
+            request["name"] = json!(name);
+        }
+        // What becomes of turning it off is nobody's concern.
+        self.control(if on { "remote" } else { "remoteoff" }, request)
+    }
+
+    fn look_for_browser(&self) -> Result<(), String> {
+        self.write(&look_for_browser())
     }
 
     fn set_mode(&self, mode: AcpSessionMode) -> Result<(), String> {

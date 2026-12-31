@@ -89,6 +89,14 @@ export interface SessionTerminal {
 	by: { via: string; device_id?: string; name?: string };
 }
 
+/** Where else a conversation goes (docs/chat/spec.md §5.8). */
+export interface SessionReach {
+	/** `null`: off. `waiting`: on again once the engine runs. */
+	remote_control: { state: 'connecting' | 'on' | 'waiting'; url: string | null } | null;
+	/** Turned on in this conversation. */
+	chrome: boolean;
+}
+
 interface SessionStateFields {
 	session: SessionRow;
 	turn_started_at: number | null;
@@ -97,6 +105,8 @@ interface SessionStateFields {
 	controller: 'conversation' | 'terminal';
 	/** While `controller` is `terminal`. Not said in a share. */
 	terminal?: SessionTerminal | null;
+	/** Not said in a share, nor by an older server. */
+	reach?: SessionReach;
 }
 
 export type ChatServerMessage =
@@ -132,8 +142,9 @@ export type ChatServerMessage =
 			re?: string;
 			client_id?: string;
 			request_id?: string;
-			/** For a prompt. `duplicate`: this `client_id` was accepted before. */
-			status?: 'running' | 'queued' | 'duplicate';
+			/** For a prompt. `duplicate`: this `client_id` was accepted before.
+			 *  `done`: a command that Ikenga carried out, so no turn follows. */
+			status?: 'running' | 'queued' | 'duplicate' | 'done';
 			was_running?: boolean;
 	  }
 	| {

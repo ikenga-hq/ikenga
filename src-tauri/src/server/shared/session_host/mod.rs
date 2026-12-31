@@ -235,6 +235,25 @@ pub struct Status {
     /// What the engine that has the conversation now can do.
     #[serde(skip)]
     pub capabilities: DriverCaps,
+    /// Where else it can go. The owner's business, like `terminal`.
+    #[serde(skip)]
+    pub reach: ReachStatus,
+}
+
+/// What `/remote-control` and `/chrome` have turned on (docs/chat/spec.md
+/// §5.8).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct ReachStatus {
+    /// `None`: off.
+    pub remote_control: Option<RemoteStatus>,
+    pub chrome: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RemoteStatus {
+    /// `connecting`, `on`, or `waiting` for the engine to run again.
+    pub state: &'static str,
+    pub url: Option<String>,
 }
 
 impl Status {
@@ -255,6 +274,8 @@ pub enum PromptOutcome {
     Queued,
     /// Already accepted under this `client_id`; nothing new was started.
     Duplicate,
+    /// A command that Ikenga carried out itself: no turn comes of it.
+    Done,
 }
 
 /// docs/chat/spec.md §4.2, §7, §10.
@@ -924,6 +945,13 @@ impl SessionHandle {
         let (tx, rx) = oneshot::channel();
         self.tx.send(make(tx)).map_err(|_| gone())?;
         rx.await.map_err(|_| gone())?
+    }
+
+    /// Whether `text` would let something outside Ikenga into the
+    /// conversation, which is for who may approve.
+    pub(crate) fn opens_up(&self, text: &str) -> bool {
+        self.status.borrow().session.engine_id == "claude-code"
+            && claude::own_command(text).is_some()
     }
 
     pub async fn prompt(

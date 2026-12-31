@@ -17,8 +17,10 @@ import {
 	RefreshCw,
 	Search,
 	SlidersHorizontal,
+	Smartphone,
 	SquarePen,
 	SquareTerminal,
+	Terminal,
 	Wallet,
 	Wrench,
 } from 'lucide-react';
@@ -30,6 +32,7 @@ import type { Step, Turn, TurnItem } from './contract';
 import { DiffBody, diffLines } from './diff';
 import { engineName } from './engine-logo';
 import { FileGroup, MiddleCut, SentFiles } from './media';
+import { OpenLink } from './reach';
 import { ReplyText } from './reply';
 import { SeeSpending } from './spending';
 import { clock, duration, exactText, money, shortPath } from './text';
@@ -390,6 +393,13 @@ const NOTICE_ICONS: Record<string, IconType> = {
 	from_terminal: SquareTerminal,
 	terminal_opened: SquareTerminal,
 	terminal_closed: SquareTerminal,
+	command: Terminal,
+	remote_control: Smartphone,
+	remote_control_failed: AlertTriangle,
+	from_remote: Smartphone,
+	chrome: Globe,
+	chrome_found: Globe,
+	chrome_missing: AlertTriangle,
 };
 
 function unknownName(event: unknown): string {
@@ -435,7 +445,8 @@ export const Item = memo(function Item({ item }: { item: TurnItem }) {
 			return (
 				<div className="tl-say">
 					<Hung icon={Icon} />
-					<span>{item.text}</span>
+					<span className={item.code === 'command' ? 'tl-typed' : undefined}>{item.text}</span>
+					{item.url && <OpenLink url={item.url} className="tl-btn ghost" />}
 					<SeeSpending code={item.code} className="tl-btn ghost" />
 				</div>
 			);

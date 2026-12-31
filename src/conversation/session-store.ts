@@ -82,6 +82,7 @@ export class SessionStore {
 			state: null,
 			turnStartedAt: null,
 			terminal: null,
+			reach: null,
 			turns: [],
 			queue: [],
 			held: null,
@@ -201,6 +202,7 @@ export class SessionStore {
 					state: m.session.state,
 					turnStartedAt: m.turn_started_at,
 					terminal: m.terminal ?? null,
+					reach: m.reach ?? null,
 					capabilities: m.capabilities,
 					can: m.can,
 					problem: null,
@@ -227,6 +229,7 @@ export class SessionStore {
 					state: m.session.state,
 					turnStartedAt: m.turn_started_at,
 					terminal: m.terminal ?? null,
+					reach: m.reach ?? null,
 					// Another engine can have it since the last one.
 					capabilities: m.capabilities ?? this.view.capabilities,
 				});

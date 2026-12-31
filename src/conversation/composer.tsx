@@ -22,6 +22,7 @@ import { MessageBox, useAboveKeyboard } from './message-box';
 import { NOT_FROM_HERE, SKIP } from './modes';
 import { Btn, EngineMark, engineName, openRequests } from './parts';
 import { Queue } from './queue';
+import { RemoteControl } from './reach';
 import { SeeSpending } from './spending';
 import { InTerminal } from './terminal';
 
@@ -93,6 +94,10 @@ function accepted(view: SessionView): string[] {
 	return [
 		...view.queue.map((q) => q.client_id),
 		...view.turns.flatMap((t) => (t.prompt?.clientId ? [t.prompt.clientId] : [])),
+		// Commands that Ikenga carried out: they are no turn.
+		...view.turns.flatMap((t) =>
+			t.items.flatMap((i) => (i.type === 'notice' && i.clientId ? [i.clientId] : []))
+		),
 	];
 }
 
@@ -239,6 +244,7 @@ export function Composer({ view, touch }: ComposerProps) {
 						)}
 					</div>
 				)}
+				{!closed && <RemoteControl view={view} connected={connected} />}
 				{children}
 				{view.refused && !closed && (
 					<p className="cvw-hint bad" role="alert">
