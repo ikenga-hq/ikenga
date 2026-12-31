@@ -191,3 +191,25 @@ async fn claudes_own_setting_for_chrome_counts() {
     reaches(&s, LiveState::Idle).await;
     assert!(b.lines("starts")[0].contains("--chrome"));
 }
+
+#[tokio::test]
+async fn what_can_be_typed_after_a_slash_is_known_before_the_first_message() {
+    let b = Bench::new();
+    let host = b.host(quick());
+    let s = host.create(new_session()).await.unwrap();
+    s.prepare();
+    let known = wait_for(|| async { !s.status.borrow().commands.is_empty() }).await;
+    assert!(known);
+    let all = json!(*s.status.borrow().commands);
+    assert_eq!(
+        all[0],
+        json!({ "name": "compact", "description": "Free up context", "hint": "<instructions>" })
+    );
+    assert_eq!(
+        all[1],
+        json!({ "name": "dataviz", "description": "Charts", "aliases": ["charts"] })
+    );
+    let names: Vec<_> = all.as_array().unwrap().iter().map(|c| &c["name"]).collect();
+    assert_eq!(names, ["compact", "dataviz", "remote-control", "chrome"]);
+    assert!(events(&s).is_empty(), "nothing to read about it");
+}

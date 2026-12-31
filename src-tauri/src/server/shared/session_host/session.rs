@@ -17,7 +17,8 @@ use tokio::time::Instant;
 
 use super::claude_start;
 use super::driver::{
-    Driver, DriverCaps, DriverEvent, EventSink, LiveEngine, StartSpec, TerminalStart, TurnEnd,
+    Driver, DriverCaps, DriverEvent, EventSink, LiveEngine, SlashCommand, StartSpec,
+    TerminalStart, TurnEnd,
 };
 use super::files::{self, Attachment, Making, PromptContent, SessionFiles, Staged};
 use super::handover::{self, Handover};
@@ -361,6 +362,8 @@ struct Session {
     before_mode: Option<String>,
     log_error: Option<String>,
     reach: Reach,
+    /// As its engine last listed them.
+    commands: Arc<Vec<SlashCommand>>,
 }
 
 /// The account of an engine that goes on with what another began: the person's
@@ -430,6 +433,7 @@ pub(super) async fn open(
         terminal: None,
         capabilities: capabilities(&shared, &*driver),
         reach: Default::default(),
+        commands: Default::default(),
     });
     let (status, status_rx) = watch::channel(status);
     let files = SessionFiles::new(&shared.env.cache_dir, &row.id);
@@ -492,6 +496,7 @@ pub(super) async fn open(
         before_mode: None,
         log_error: None,
         reach: Reach::default(),
+        commands: Default::default(),
         shared,
     };
     session.recover(scan, created).await;
@@ -847,6 +852,7 @@ impl Session {
             terminal: self.terminal.as_ref().map(|t| t.info.clone()),
             capabilities: capabilities(&self.shared, &*self.driver),
             reach: self.reach.status(self.engine.is_some()),
+            commands: self.commands.clone(),
         };
         self.status.send_if_modified(|s| {
             let changed = **s != status;
@@ -2179,6 +2185,12 @@ impl Session {
             DriverEvent::Remote(is) => self.remote_is(is).await,
             DriverEvent::FromRemote { text } => self.from_remote(text).await,
             DriverEvent::Browser(found) => self.browser_is(found).await,
+            DriverEvent::Commands(all) => {
+                if *self.commands != all {
+                    self.commands = Arc::new(all);
+                    self.changed().await;
+                }
+            }
             DriverEvent::ControlFailed { what, message } => match what {
                 "model" => {
                     if let Some(model) = self.before_model.take() {
@@ -2772,6 +2784,7 @@ impl Session {
         self.may_use(&engine, model.as_deref(), account)?;
         // At no point are there two.
         self.reach = Reach::default();
+        self.commands = Default::default();
         self.stop_engine(false).await;
         self.flush();
         let last = self.log.last_seq();

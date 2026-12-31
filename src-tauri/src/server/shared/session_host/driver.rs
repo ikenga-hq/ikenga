@@ -68,6 +68,19 @@ pub enum OwnCommand {
     Chrome { on: Option<bool> },
 }
 
+/// Something to type after `/`, as the engine lists it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SlashCommand {
+    /// Without the `/`.
+    pub name: String,
+    pub description: String,
+    /// What can follow it: `[name]`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub hint: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+}
+
 /// Whether the engine can use the person's browser.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Browser {
@@ -136,6 +149,8 @@ pub enum DriverEvent {
     /// What a person sent from the other device.
     FromRemote { text: String },
     Browser(Browser),
+    /// All there are now, in the engine's own order.
+    Commands(Vec<SlashCommand>),
     /// A control the engine refused, e.g. an unknown model.
     ControlFailed { what: &'static str, message: String },
     TurnEnded {

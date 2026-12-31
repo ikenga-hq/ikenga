@@ -11,6 +11,7 @@ import type {
 	SessionRow,
 	SessionState,
 	SessionTerminal,
+	SlashCommand,
 } from '@/lib/transport/chat-client';
 import type { ConnectionProblem, SessionFile } from './files';
 
@@ -155,6 +156,8 @@ export interface SessionView {
 	terminal: SessionTerminal | null;
 	/** What `/remote-control` and `/chrome` turned on. */
 	reach?: SessionReach | null;
+	/** What the engine takes after `/`. Empty until it runs, or can't say. */
+	commands?: SlashCommand[];
 	turns: Turn[];
 	queue: Queued['prompts'];
 	held: Queued['held'];

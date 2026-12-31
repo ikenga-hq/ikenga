@@ -528,6 +528,56 @@ describe('attachments', () => {
 	});
 });
 
+describe('/ commands', () => {
+	const commands = [
+		{ name: 'compact', description: 'Free up context', hint: '<instructions>' },
+		{ name: 'usage', description: 'Show usage', aliases: ['cost'] },
+		{ name: 'my-context', description: 'Mine' },
+		{ name: 'chrome', description: 'Use your browser' },
+	];
+	const names = () =>
+		screen.queryAllByRole('option').map((o) => o.querySelector('.name')?.textContent);
+
+	it('lists them all, then finds by name, other name and part', () => {
+		show(view({ commands }));
+		type('/');
+		expect(names()).toEqual(['/compact <instructions>', '/usage', '/my-context', '/chrome']);
+		type('/co');
+		expect(names()).toEqual(['/compact <instructions>', '/usage', '/my-context']);
+		type('/nothing');
+		expect(names()).toEqual([]);
+		type('/etc/hosts');
+		expect(names()).toEqual([]);
+		type('look at /co');
+		expect(names()).toEqual([]);
+	});
+
+	it('writes out the chosen one, and Enter then sends it', () => {
+		const v = view({ commands });
+		show(v);
+		type('/us');
+		enter();
+		expect(box().value).toBe('/usage ');
+		expect(v.actions.send).not.toHaveBeenCalled();
+		enter();
+		expect(v.actions.send).toHaveBeenCalledWith('/usage', []);
+	});
+
+	it('sends one that was typed whole', () => {
+		const v = view({ commands });
+		show(v);
+		type('/compact');
+		enter();
+		expect(v.actions.send).toHaveBeenCalledWith('/compact', []);
+	});
+
+	it('leaves out what this device may not turn on', () => {
+		show(view({ commands, can: { send: true, set_mode: false, reason: null } }));
+		type('/ch');
+		expect(names()).toEqual([]);
+	});
+});
+
 describe('@ files', () => {
 	it('finds, moves, picks, and Enter does not send', async () => {
 		vi.mocked(fsSearch).mockResolvedValue({

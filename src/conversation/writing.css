@@ -596,6 +596,31 @@
 	border-radius: var(--radius-md);
 	box-shadow: var(--shadow-3);
 	font: 500 var(--cvw-meta) / 1.4 var(--font-mono);
+	/* Commands can be many. */
+	max-height: min(320px, 40vh);
+	overflow-y: auto;
+}
+.cvw-files .name {
+	flex: none;
+	max-width: 50%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.cvw-files .name i {
+	font-style: normal;
+	font-weight: 400;
+	color: var(--fg-muted);
+}
+.cvw-files small {
+	flex: 1;
+	min-width: 0;
+	margin-left: 12px;
+	overflow: hidden;
+	font: 400 var(--cvw-meta) / 1.4 var(--font-body);
+	color: var(--fg-muted);
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 .cvw-files [role="option"] {
 	display: flex;

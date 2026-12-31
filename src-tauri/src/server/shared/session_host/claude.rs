@@ -20,8 +20,8 @@ use tokio::sync::{mpsc, watch};
 
 use super::claude_start;
 use super::driver::{
-    Browser, Driver, DriverCaps, DriverEvent, EventSink, Found, LiveEngine, OwnCommand, StartSpec,
-    TerminalStart, TurnEnd,
+    Browser, Driver, DriverCaps, DriverEvent, EventSink, Found, LiveEngine, OwnCommand,
+    SlashCommand, StartSpec, TerminalStart, TurnEnd,
 };
 use super::files::{self, Attachment};
 use super::terminal::{claude_registry, Procs};
@@ -282,6 +282,7 @@ impl Translator {
                     })));
                 }
             }
+            Some("commands_changed") => out.extend(commands(&v["commands"])),
             // The connection to the other device gave up.
             Some("bridge_state")
                 if v["state"] == "failed"
@@ -584,6 +585,9 @@ fn control_response(v: &Value) -> Vec<DriverEvent> {
             let why = why.clone();
             return vec![DriverEvent::Browser(Browser::Unavailable { why })];
         }
+        (Some("commands"), None) => {
+            return commands(&res["response"]["commands"]).into_iter().collect()
+        }
         (Some("chrome"), None) => return vec![DriverEvent::Browser(browser(&res["response"]))],
         (_, None) => return Vec::new(),
         _ => {}
@@ -612,6 +616,63 @@ fn remote_url(answer: &Value) -> Option<String> {
             Some(format!("https://claude.ai/code/{id}"))
         });
     there.filter(|url| url.starts_with("https://"))
+}
+
+const MAX_COMMANDS: usize = 500;
+
+/// Claude's list, and the two that Ikenga carries out ([`own_command`]), which
+/// it leaves out. `None`: that wasn't a list.
+fn commands(list: &Value) -> Option<DriverEvent> {
+    let short = |v: &Value, max: usize| -> String {
+        let line = v.as_str().unwrap_or_default().lines().next();
+        line.unwrap_or_default().trim().chars().take(max).collect()
+    };
+    let is_name = |n: &str| !n.is_empty() && n.len() <= 128 && !n.contains(char::is_whitespace);
+    let own = [
+        (
+            "remote-control",
+            "Continue this conversation from claude.ai or the Claude app",
+            "[name]",
+            vec!["rc".to_string()],
+        ),
+        (
+            "chrome",
+            "Let Claude use your browser in this conversation",
+            "[on|off]",
+            Vec::new(),
+        ),
+    ];
+    let own = own.map(|(name, description, hint, aliases)| SlashCommand {
+        name: name.into(),
+        description: description.into(),
+        hint: hint.into(),
+        aliases,
+    });
+    let theirs = list.as_array()?.iter().filter_map(|c| {
+        let name = c["name"].as_str().filter(|n| is_name(n))?;
+        // What a skill says of itself is written for Claude, and can be long.
+        let menu = &c["menuDescription"];
+        let description = if menu.is_string() { menu } else { &c["description"] };
+        let description = short(description, 200);
+        // Its own machinery, and what only says where it went.
+        if name.starts_with("__") || description.starts_with("(removed)") {
+            return None;
+        }
+        let aliases = c["aliases"].as_array().into_iter().flatten();
+        Some(SlashCommand {
+            name: name.to_string(),
+            description,
+            hint: short(&c["argumentHint"], 100),
+            aliases: aliases
+                .filter_map(|a| a.as_str().filter(|a| is_name(a)))
+                .map(str::to_string)
+                .collect(),
+        })
+    });
+    let theirs = theirs.filter(|c| own.iter().all(|o| o.name != c.name));
+    let mut all: Vec<SlashCommand> = theirs.take(MAX_COMMANDS).collect();
+    all.extend(own.iter().cloned());
+    Some(DriverEvent::Commands(all))
 }
 
 fn browser(found: &Value) -> Browser {
@@ -1077,6 +1138,11 @@ impl ClaudeProcess {
                 }
             }
         });
+        // What can be typed after `/`. It answers before anything is asked.
+        let _ = input.send(line_of(&control(
+            "commands",
+            json!({ "subtype": "initialize" }),
+        )));
         let pending: Arc<Mutex<HashMap<String, Value>>> = Default::default();
         let (exited_tx, exited) = watch::channel(false);
         let requests = pending.clone();

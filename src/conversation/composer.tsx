@@ -14,6 +14,7 @@ import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'rea
 
 import { cn } from '@/components/ui/utils';
 import { isMac } from '@/lib/platform';
+import type { SlashCommand } from '@/lib/transport/chat-client';
 import type { ComposerProps, SessionView } from './contract';
 import { clearDraft, restoreDraft } from './drafts';
 import { EngineMenu } from './engine-menu';
@@ -190,6 +191,15 @@ function usePrepare(
 	};
 }
 
+/** The ones that let something else in are for who may approve, and need the
+ *  person's own sign-in (docs/chat/spec.md §5.8). */
+const LETS_IN = ['remote-control', 'chrome'];
+
+function usable({ commands = [], can, session }: SessionView): SlashCommand[] {
+	if (can?.set_mode && session?.account !== 'shared') return commands;
+	return commands.filter((c) => !LETS_IN.includes(c.name));
+}
+
 export function Composer({ view, touch }: ComposerProps) {
 	const { session, state, capabilities, can, problem, actions } = view;
 	const foot = useRef<HTMLElement>(null);
@@ -279,6 +289,7 @@ export function Composer({ view, touch }: ComposerProps) {
 				: connected
 					? null
 					: 'Still opening the conversation.';
+	const commands = usable(view);
 	const mod = isMac ? '⌘' : 'Ctrl+';
 
 	return shell(
@@ -288,6 +299,7 @@ export function Composer({ view, touch }: ComposerProps) {
 				draftId={session.id}
 				sessionId={session.id}
 				root={session.cwd}
+				commands={commands}
 				foot={foot}
 				input={input}
 				touch={touch}

@@ -12,6 +12,7 @@ import {
 
 import { personOnly } from '@/lib/person-only';
 import { fsSearch } from '@/lib/tauri-cmd';
+import type { SlashCommand } from '@/lib/transport/chat-client';
 import { AttachButton, AttachmentList, DropArea } from './attachments';
 import {
 	addFiles,
@@ -46,6 +47,23 @@ export function rankFiles(paths: string[], root: string, typed: string): string[
 		.filter((p) => p.replace(/\\/g, '/').toLowerCase().includes(want))
 		.sort((a, b) => score(a) - score(b) || a.length - b.length || a.localeCompare(b))
 		.slice(0, SHOWN);
+}
+
+/** Best first: the name starts with it, then another name for it does, then
+ *  the name has it somewhere. Else in the engine's own order. */
+export function rankCommands(commands: SlashCommand[], typed: string): SlashCommand[] {
+	const want = typed.toLowerCase();
+	const score = (c: SlashCommand) => {
+		const name = c.name.toLowerCase();
+		if (name.startsWith(want)) return 0;
+		if (c.aliases?.some((a) => a.toLowerCase().startsWith(want))) return 1;
+		return name.includes(want) ? 2 : 3;
+	};
+	return commands
+		.map((c) => ({ c, score: score(c) }))
+		.filter((x) => x.score < 3)
+		.sort((a, b) => a.score - b.score)
+		.map((x) => x.c);
 }
 
 /** The project files that match the `@word` before the cursor. */
@@ -105,6 +123,8 @@ export interface MessageBoxProps {
 	sessionId: string | null;
 	/** Where `@` looks for files. */
 	root: string | null;
+	/** What `/` offers at the start of a message. */
+	commands?: SlashCommand[];
 	/** The element at the bottom of the screen that holds this. Files may be
 	 *  dropped anywhere on its parent. */
 	foot: RefObject<HTMLElement | null>;
@@ -138,7 +158,9 @@ export function MessageBox(props: MessageBoxProps) {
 	const { draftId, sessionId, root, foot, input, touch, blocked, busy } = props;
 	const id = useId();
 	const draft = useDraft(draftId);
+	/** With the `@` or `/` before it. */
 	const [typed, setTyped] = useState<string | null>(null);
+	const list = useRef<HTMLDivElement>(null);
 	const [closed, setClosed] = useState<string | null>(null);
 	const [at, setAt] = useState(0);
 	const [said, setSaid] = useState('');
@@ -156,9 +178,23 @@ export function MessageBox(props: MessageBoxProps) {
 	// Uploading needs the server too.
 	const noFiles = Boolean(busy) || (sessionId !== null && blocked !== null);
 
-	const matches = useFileMatches(root, typed === closed ? null : typed);
+	const looking = typed === closed ? null : typed;
+	const paths = useFileMatches(root, looking?.startsWith('@') ? looking.slice(1) : null);
+	const commands = looking?.startsWith('/')
+		? rankCommands(props.commands ?? [], looking.slice(1))
+		: [];
+	const matches = [
+		...commands.map((c) => ({ key: c.name, added: `/${c.name} `, command: c })),
+		...paths.map((path) => ({ key: path, added: `${mention(path)} `, command: null })),
+	];
 	const chosen = Math.min(at, matches.length - 1);
 	const open = matches.length > 0;
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: when another one is chosen
+	useEffect(() => {
+		const el = list.current?.querySelector('[aria-selected="true"]');
+		el?.scrollIntoView?.({ block: 'nearest' });
+	}, [chosen, typed]);
 
 	// Fits its text. Chromium does this by itself; Safari and WebKitGTK don't.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: measured again when the text changes
@@ -178,19 +214,18 @@ export function MessageBox(props: MessageBoxProps) {
 		const before = el.value.slice(0, el.selectionStart);
 		const word =
 			el.selectionStart === el.selectionEnd
-				? (/(?:^|\s)@([^\s@"]+)$/.exec(before)?.[1] ?? null)
+				? (/^\/[^\s/]*$/.exec(before)?.[0] ?? /(?:^|\s)(@[^\s@"]+)$/.exec(before)?.[1] ?? null)
 				: null;
 		if (word !== typed) setAt(0);
 		setTyped(word);
 		if (word === null) setClosed(null);
 	};
 
-	const pick = (path: string) => {
+	const pick = (added: string) => {
 		const el = input.current;
 		if (!el || typed === null) return;
 		const end = el.selectionStart;
-		const start = end - typed.length - 1;
-		const added = `${mention(path)} `;
+		const start = end - typed.length;
 		caret.current = start + added.length;
 		setDraftText(draftId, `${draft.text.slice(0, start)}${added}${draft.text.slice(end)}`);
 		setTyped(null);
@@ -223,9 +258,12 @@ export function MessageBox(props: MessageBoxProps) {
 				setAt((chosen + step + matches.length) % matches.length);
 				return;
 			}
-			if ((e.key === 'Enter' && !e.shiftKey) || (e.key === 'Tab' && !e.shiftKey)) {
+			// A command that is written out is sent, not completed.
+			const whole = matches[chosen].added.trim() === draft.text.trim();
+			const enter = e.key === 'Enter' && !(whole && matches[chosen].command && !touch);
+			if ((enter || e.key === 'Tab') && !e.shiftKey) {
 				e.preventDefault();
-				pick(matches[chosen]);
+				pick(matches[chosen].added);
 				return;
 			}
 			if (e.key === 'Escape') {
@@ -261,19 +299,35 @@ export function MessageBox(props: MessageBoxProps) {
 				}}
 			>
 				{open && (
-					<div className="cvw-files" id={`${id}l`} role="listbox" aria-label="Project files">
-						{matches.map((path, i) => (
+					<div
+						ref={list}
+						className="cvw-files"
+						id={`${id}l`}
+						role="listbox"
+						aria-label={commands.length > 0 ? 'Commands' : 'Project files'}
+					>
+						{matches.map(({ key, added, command }, i) => (
 							// biome-ignore lint/a11y/useKeyWithClickEvents: the keys are the text box's
 							<div
-								key={path}
+								key={key}
 								id={`${id}o${i}`}
 								role="option"
 								tabIndex={-1}
 								aria-selected={i === chosen}
 								onMouseDown={(e) => e.preventDefault()}
-								onClick={() => pick(path)}
+								onClick={() => pick(added)}
 							>
-								{path}
+								{command ? (
+									<>
+										<span className="name">
+											/{command.name}
+											{command.hint && <i> {command.hint}</i>}
+										</span>
+										<small>{command.description}</small>
+									</>
+								) : (
+									key
+								)}
 							</div>
 						))}
 					</div>

@@ -128,7 +128,7 @@ Differences from this document, all deliberate:
 The view leaves out, or does differently from the design:
 
 - An edit shows line numbers only for a new file: the engine doesn't say where an edit is.
-- `/` lists no commands: the engine doesn't report them here yet.
+- `/` lists commands for Claude only, and not in a new conversation's first message (§5.9).
 - A previewed file outside the server's file roots can't be shown, and says so.
 - The viewer pane has no Previous and Next for a group of files; the viewer over a conversation has.
 - The phone's menu is a dropdown, not a bottom sheet, and outbox drafts are counted there, not reviewed.
@@ -387,6 +387,12 @@ Added 2026-12-31 at the owner's request. How much the engine thinks can be chose
 
 **Not proven:** everything after the sign-in check. No account was used, so the shape of a successful `remote_control` answer, messages from the other device and a connected browser are from Claude's own SDK and documentation, not from a recording.
 
+### 5.9 What can be typed after `/`
+
+A typed `/compact` is a message like any other: Claude reads it as a command when it stands first. To offer them, the host asks a Claude that has just started (`initialize`), and takes its changes (`commands_changed`). That is before the first message where Claude starts ahead (§4.5). The list is Claude's own: its commands, and the skills, commands and plugins the person has. Only ones that work here are in it. `/remote-control` and `/chrome` are added (§5.8).
+
+The view opens it for `/` at the start of a message. A name, another name for it or a part of it finds one. Enter or Tab writes it out, and Enter sends one that is written out. It isn't there yet for a new conversation's first message, nor for OpenCode and Codex.
+
 ## 6. Protocol
 
 The path stays `/ws/chat/:id`. The current messages are replaced outright, because the only users are the unused client and `scripts/server/verify-live.ts`; both change in the same pull request. The desktop carries the same messages over a Tauri command and channel: `session_socket_open` (a channel for what the server says), `session_socket_send` and `session_socket_close`. Both ends run one shared implementation, so they can't drift apart.
@@ -424,6 +430,7 @@ The path stays `/ws/chat/:id`. The current messages are replaced outright, becau
 | `reset` | The epoch changed or the requested events are gone; clear and replay |
 | `state` | New state, what the engine that has it now can do (`capabilities`), and who is the `controller`: `conversation` or `terminal`. While it is a terminal, `terminal` says which one, since when and opened by whom; a share isn't told that |
 | `queued` | The current prompt queue and why it is held, if it is, each time either may have changed |
+| `commands` | What the engine takes after `/` (§5.9), all of it, each time that changed. Not to a share |
 | `ack` / `error` | Reply to one client message, with a stable code |
 
 Field names are snake_case. `hello` also says what this device may do (`can`). An unknown or refused session answers `error` with `not_found` and closes with code 4404: don't reconnect. A session in someone else's account or outside the shared project looks exactly like one that doesn't exist. `src/lib/transport/chat-client.ts` has the types.

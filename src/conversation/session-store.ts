@@ -83,6 +83,7 @@ export class SessionStore {
 			turnStartedAt: null,
 			terminal: null,
 			reach: null,
+			commands: [],
 			turns: [],
 			queue: [],
 			held: null,
@@ -233,6 +234,9 @@ export class SessionStore {
 					// Another engine can have it since the last one.
 					capabilities: m.capabilities ?? this.view.capabilities,
 				});
+				return;
+			case 'commands':
+				this.set({ commands: m.commands });
 				return;
 			case 'queued':
 				this.flush();

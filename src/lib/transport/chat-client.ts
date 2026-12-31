@@ -94,6 +94,16 @@ export interface SessionTerminal {
 	by: { via: string; device_id?: string; name?: string };
 }
 
+/** Something to type after `/` (docs/chat/spec.md §5.9). */
+export interface SlashCommand {
+	/** Without the `/`. */
+	name: string;
+	description: string;
+	/** What can follow it: `[name]`. */
+	hint?: string;
+	aliases?: string[];
+}
+
 /** Where else a conversation goes (docs/chat/spec.md §5.8). */
 export interface SessionReach {
 	/** `null`: off. `waiting`: on again once the engine runs. */
@@ -132,6 +142,8 @@ export type ChatServerMessage =
 			};
 	  } & SessionStateFields)
 	| ({ type: 'state' } & SessionStateFields)
+	/** What the engine takes after `/`, all of it, each time that changed. */
+	| { type: 'commands'; commands: SlashCommand[] }
 	/** What was drawn no longer matches the log: clear, then draw what follows. */
 	| { type: 'reset'; epoch: string; after_seq: number }
 	| SessionEventMessage
