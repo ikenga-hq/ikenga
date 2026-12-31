@@ -367,6 +367,12 @@ async fn act(
         ClientMessage::Prompt { client_id, content } => {
             around.may_start().await?;
             let content = PromptContent::parse(&content)?;
+            if session.opens_up(&content.text) && !around.may(Cap::Approve) {
+                return Err(HostError::new(
+                    "not_from_here",
+                    "Turning this on or off needs permission to approve.",
+                ));
+            }
             let outcome = session.prompt(client_id, content, by).await?;
             Ok(json!({ "status": outcome }))
         }
@@ -439,6 +445,7 @@ impl<W: Wire, S: Surroundings> Device<'_, W, S> {
         });
         if self.around.share().is_none() {
             message["terminal"] = json!(status.terminal);
+            message["reach"] = json!(status.reach);
         }
         message
     }
@@ -540,7 +547,7 @@ pub fn event_message(ctx: Option<&AccessCtx>, logged: Logged) -> Value {
     }
     if let Some(ctx) = ctx.filter(|c| c.share.is_some()) {
         // Which of the owner's devices did something is theirs to know.
-        for key in ["from", "by", "terminal_id"] {
+        for key in ["from", "by", "terminal_id", "url"] {
             if let Some(map) = event.as_object_mut() {
                 map.remove(key);
             }

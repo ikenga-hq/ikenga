@@ -7,6 +7,7 @@
 import type {
 	ChatServerMessage,
 	SessionCapabilities,
+	SessionReach,
 	SessionRow,
 	SessionState,
 	SessionTerminal,
@@ -56,7 +57,17 @@ export type TurnItem =
 	| { type: 'files'; key: string; files: SessionFile[] }
 	| { type: 'ask'; key: string; ask: Ask }
 	| { type: 'question'; key: string; question: Question }
-	| { type: 'notice'; key: string; code: string; text: string }
+	| {
+			type: 'notice';
+			key: string;
+			code: string;
+			text: string;
+			/** Where to go about it. */
+			url?: string;
+			/** Of the message it answers, when that was a command Ikenga carried
+			 *  out itself. */
+			clientId?: string;
+	  }
 	/** Shown as "unsupported event", never dropped. */
 	| { type: 'unknown'; key: string; event: unknown };
 
@@ -142,6 +153,8 @@ export interface SessionView {
 	turnStartedAt: number | null;
 	/** The terminal it is in, while `state` is `in_terminal`. */
 	terminal: SessionTerminal | null;
+	/** What `/remote-control` and `/chrome` turned on. */
+	reach?: SessionReach | null;
 	turns: Turn[];
 	queue: Queued['prompts'];
 	held: Queued['held'];

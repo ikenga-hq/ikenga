@@ -556,10 +556,20 @@ export class ConversationModel {
 
 	private notice(m: SessionEventMessage, code: string, text: string): void {
 		const turn = this.place(m);
+		const url = str(m.event.url);
+		const clientId = str(m.event.client_id);
+		if (clientId) this.prompts.add(clientId);
 		this.add(turn, turn.recs, {
 			r: 'item',
 			seq: m.seq,
-			item: { type: 'notice', key: `n:${m.seq}`, code, text },
+			item: {
+				type: 'notice',
+				key: `n:${m.seq}`,
+				code,
+				text,
+				...(url && { url }),
+				...(clientId && { clientId }),
+			},
 		});
 	}
 

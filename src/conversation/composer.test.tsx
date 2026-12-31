@@ -119,6 +119,29 @@ afterEach(() => {
 	localStorage.clear();
 });
 
+describe('Remote Control', () => {
+	const on = (state: 'on' | 'waiting', over: Partial<SessionView> = {}) =>
+		view({
+			reach: { remote_control: { state, url: 'https://claude.ai/code/s1' }, chrome: false },
+			...over,
+		});
+
+	it('stays in sight while it is on, with the way there and the way out', () => {
+		const v = on('on');
+		show(v);
+		expect(button(/Open claude\.ai/)).toBeTruthy();
+		fireEvent.click(button('Turn off'));
+		expect(v.actions.send).toHaveBeenCalledWith('/remote-control', []);
+	});
+
+	it('leads nowhere while Claude is not running, and is not for who may not approve', () => {
+		show(on('waiting', { can: { send: true, set_mode: false, reason: null } }));
+		expect(screen.getByText(/connects again with your next message/)).toBeTruthy();
+		expect(screen.queryByRole('button', { name: /Open claude\.ai/ })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Turn off' })).toBeNull();
+	});
+});
+
 describe('getting ready', () => {
 	afterEach(() => {
 		vi.unstubAllGlobals();
