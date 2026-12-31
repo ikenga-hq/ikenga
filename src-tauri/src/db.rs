@@ -829,6 +829,12 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0081_claude_account",
         include_str!("../migrations/0081_claude_account.sql"),
     ),
+    // how much a conversation's engine was told to think
+    (
+        82,
+        "0082_conversation_effort",
+        include_str!("../migrations/0082_conversation_effort.sql"),
+    ),
 ];
 
 /// Embedded migration set, kept in lockstep with `migrations/*.sql`. Tracked

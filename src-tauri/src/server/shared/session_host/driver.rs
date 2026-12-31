@@ -27,6 +27,8 @@ pub struct DriverCaps {
     pub questions: bool,
     pub streaming: bool,
     pub set_model: bool,
+    /// How much it can be told to think, least first. Empty: it can't be told.
+    pub efforts: &'static [&'static str],
     /// Permission modes on offer.
     pub modes: &'static [&'static str],
     pub images: bool,
@@ -37,6 +39,8 @@ pub struct DriverCaps {
 pub struct StartSpec {
     pub cwd: String,
     pub model: Option<String>,
+    /// One of its `efforts`, or `None` for what it does by itself.
+    pub effort: Option<String>,
     pub mode: AcpSessionMode,
     /// The engine's own session id, when there is a conversation to continue.
     pub resume: Option<String>,
@@ -78,6 +82,7 @@ pub enum Browser {
 pub struct TerminalStart<'a> {
     pub cwd: &'a str,
     pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
     pub mode: AcpSessionMode,
     pub chrome: bool,
     pub resume: &'a str,
@@ -193,6 +198,11 @@ pub(crate) trait Driver: Send + Sync {
     ) -> BoxFuture<'a, Result<Vec<String>, String>> {
         Box::pin(async { Ok(Vec::new()) })
     }
+    /// The effort of a conversation that has none of its own, where the
+    /// person set one for this engine.
+    fn usual_effort(&self, _env: &ChiEnv) -> Option<String> {
+        None
+    }
     /// Whether it can be told what it may spend. Any other engine is only
     /// held between turns: a turn of its can end past the limit.
     fn has_budget(&self) -> bool {
@@ -262,6 +272,10 @@ pub trait LiveEngine: Send + Sync {
     fn answer_question(&self, request_id: &str, answers: &Map<String, Value>)
         -> Result<(), String>;
     fn set_model(&self, model: &str) -> Result<(), String>;
+    /// `None`: what it does by itself. Only for an engine with `efforts`.
+    fn set_effort(&self, _effort: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
     fn set_mode(&self, mode: AcpSessionMode) -> Result<(), String>;
     /// Answered with [`DriverEvent::Remote`] when `on`.
     fn set_remote(&self, _on: bool, _name: Option<&str>) -> Result<(), String> {

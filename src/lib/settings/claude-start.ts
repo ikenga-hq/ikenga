@@ -11,6 +11,15 @@ import type { SettingsEngines } from './types';
 export const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type ClaudeEffort = (typeof CLAUDE_EFFORTS)[number];
 
+/** For people. Codex has the same words for them. */
+export const EFFORT_NAMES: Record<string, string> = {
+	low: 'Low',
+	medium: 'Medium',
+	high: 'High',
+	xhigh: 'Extra high',
+	max: 'Max',
+} satisfies Record<ClaudeEffort, string>;
+
 /** The modes that still ask, or still check, something. */
 export const CLAUDE_MODES = ['default', 'acceptEdits', 'auto', 'plan'] as const;
 export type ClaudeMode = (typeof CLAUDE_MODES)[number];

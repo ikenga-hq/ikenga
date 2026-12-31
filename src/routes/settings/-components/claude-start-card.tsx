@@ -30,6 +30,7 @@ import {
 	CLAUDE_MODES,
 	CLAUDE_SKIP,
 	type ClaudeStart,
+	EFFORT_NAMES,
 	hostMode,
 } from '@/lib/settings/claude-start';
 import { writeSettingsField } from '@/lib/settings/client';
@@ -40,14 +41,6 @@ import { useClaudeStart } from '@/terminal/claude-asks';
 
 /** Beside the modes of Claude's own: what its settings files say. */
 const AS_CLAUDE = 'as-claude';
-
-const EFFORTS: Record<(typeof CLAUDE_EFFORTS)[number], string> = {
-	low: 'Low',
-	medium: 'Medium',
-	high: 'High',
-	xhigh: 'Extra high',
-	max: 'Max',
-};
 
 interface Option {
 	value: string;
@@ -279,7 +272,7 @@ export function ClaudeStartCard() {
 						<option value="">The model’s own</option>
 						{CLAUDE_EFFORTS.map((e) => (
 							<option key={e} value={e}>
-								{EFFORTS[e]}
+								{EFFORT_NAMES[e]}
 							</option>
 						))}
 					</select>

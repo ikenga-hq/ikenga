@@ -115,6 +115,7 @@ pub async fn session_create(
     project_id: Option<String>,
     title: Option<String>,
     model: Option<String>,
+    effort: Option<String>,
     mode: Option<String>,
     account: Option<String>,
     ahead: Option<bool>,
@@ -127,6 +128,7 @@ pub async fn session_create(
         project_id,
         title,
         model,
+        effort,
         mode,
         account,
     };
