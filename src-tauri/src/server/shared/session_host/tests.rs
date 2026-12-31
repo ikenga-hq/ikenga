@@ -21,7 +21,7 @@ use crate::server::shared::notifications::Notification;
 /// folder and leaves there `starts` (one line per process: pid and args),
 /// `account` (one per process: whose Claude it was told to use), `pass` (the
 /// same where it stands in for another engine) and `input` (every line it was
-/// sent).
+/// sent, but for the question what it can do that every start begins with).
 ///
 /// * `hold` — starts answering, then waits for the file `gate`.
 /// * `slow` — starts answering, then waits to be interrupted.
@@ -81,7 +81,7 @@ tool() { out '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"'"$
   out '{"type":"control_request","request_id":"req-'"$$-$n"'","request":{"subtype":"can_use_tool","tool_name":"'"$1"'","tool_use_id":"toolu_'"$$_$n"'","input":'"$2"'}}'; }
 result() { out '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"toolu_'"$$_$n"'","is_error":'"$1"',"content":"done"}]}}'; }
 while IFS= read -r line; do
-  printf '%s\n' "$line" >> input
+  case "$line" in *'"subtype":"initialize"'*) ;; *) printf '%s\n' "$line" >> input ;; esac
   case "$line" in
     *'"subtype":"interrupt"'*) [ $stubborn = 1 ] || aborted ;;
     *'"model":"refused"'*)
@@ -95,6 +95,9 @@ while IFS= read -r line; do
       else
         out '{"type":"control_response","response":{"subtype":"success","request_id":"ikenga-'"$rid"'","response":{"session_url":"https://claude.ai/code/s'"$$"'"}}}'
       fi ;;
+    *'"subtype":"initialize"'*)
+      rid=${line#*ikenga-}; rid=${rid%%\"*}
+      out '{"type":"control_response","response":{"subtype":"success","request_id":"ikenga-'"$rid"'","response":{"commands":[{"name":"compact","description":"Free up context","argumentHint":"<instructions>"},{"name":"dataviz","description":"Long.\nLonger.","menuDescription":"Charts","argumentHint":"","aliases":["charts"]},{"name":"not a name"},{"name":"__inner","description":"x"},{"name":"old","description":"(removed) Gone"}]}}}' ;;
     *'"get_chrome_dialog"'*)
       rid=${line#*ikenga-}; rid=${rid%%\"*}
       out '{"type":"control_response","response":{"subtype":"success","request_id":"ikenga-'"$rid"'","response":'"$(cat browser)"'}}' ;;

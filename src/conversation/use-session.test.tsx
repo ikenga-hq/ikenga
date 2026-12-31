@@ -173,6 +173,9 @@ describe('useSession', () => {
 		};
 		act(() => socket().say(hello()));
 		expect(view().reach).toBeNull();
+		const commands = [{ name: 'compact', description: 'Free up context' }];
+		act(() => socket().say({ type: 'commands', commands }));
+		expect(view().commands).toEqual(commands);
 		act(() => view().actions.send('/remote-control', []));
 		const { client_id } = socket().sent.at(-1) as { client_id: string };
 		expect(view().sending).toHaveLength(1);

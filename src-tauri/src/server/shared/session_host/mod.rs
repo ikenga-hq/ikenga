@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use self::driver::{Driver, DriverCaps};
+use self::driver::{Driver, DriverCaps, SlashCommand};
 use self::files::{Attachment, PromptContent, SessionFiles, Staged};
 use self::log::EventLog;
 use self::session::Command;
@@ -238,6 +238,9 @@ pub struct Status {
     /// Where else it can go. The owner's business, like `terminal`.
     #[serde(skip)]
     pub reach: ReachStatus,
+    /// Sent apart, and only when they change: it is a long list.
+    #[serde(skip)]
+    pub commands: Arc<Vec<SlashCommand>>,
 }
 
 /// What `/remote-control` and `/chrome` have turned on (docs/chat/spec.md

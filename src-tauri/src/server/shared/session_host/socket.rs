@@ -13,7 +13,7 @@
 //! Client → server: `attach`, `prompt`, `unqueue`, `release_queue`, `cancel`,
 //! `answer_question`, `set_model`, `switch_engine`, `set_mode`. `access::ws` says what each
 //! needs. Server → client: `hello`, `reset`, `event`, `state`, `queued`,
-//! `ack`, `error`. Permission asks are NOT answered here but through
+//! `commands`, `ack`, `error`. Permission asks are NOT answered here but through
 //! `permission_decide`, which checks who may.
 
 use std::future::Future;
@@ -26,6 +26,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tracing::info;
 
+use super::driver::SlashCommand;
 use super::files::PromptContent;
 use super::log::Logged;
 use super::{Actor, HostError, SessionHandle, Status};
@@ -133,6 +134,8 @@ struct Device<'a, W, S> {
     around: &'a S,
     /// Last event sent; `None` until the device attached.
     cursor: Option<u64>,
+    /// The commands it was last told.
+    commands: Arc<Vec<SlashCommand>>,
 }
 
 /// `Err` ends the connection. Polls `close` too, so a revoked device is cut
@@ -199,6 +202,7 @@ pub async fn serve<W: Wire, S: Surroundings>(
         session,
         around,
         cursor: None,
+        commands: Default::default(),
     };
     info!("chat {id}: device attached");
     let mut dropped: u64 = 0;
@@ -480,6 +484,9 @@ impl<W: Wire, S: Surroundings> Device<'_, W, S> {
         }
         let queue = self.queue_message(status);
         send(&mut self.wire, close, &queue).await?;
+        // It may be another one that attached on the same connection.
+        self.commands = Default::default();
+        self.commands(close, status).await?;
         self.cursor = Some(cursor);
         Ok(())
     }
@@ -492,7 +499,23 @@ impl<W: Wire, S: Surroundings> Device<'_, W, S> {
         let state = self.state_message("state", status);
         send(&mut self.wire, close, &state).await?;
         let queue = self.queue_message(status);
-        send(&mut self.wire, close, &queue).await
+        send(&mut self.wire, close, &queue).await?;
+        self.commands(close, status).await
+    }
+
+    /// Not in a share, which can't send any.
+    async fn commands(
+        &mut self,
+        close: &mut (impl Future<Output = Close> + Unpin),
+        status: &Status,
+    ) -> Result<(), End> {
+        if self.around.share().is_some() || self.commands == status.commands {
+            return Ok(());
+        }
+        let message = json!({ "type": "commands", "commands": &*status.commands });
+        send(&mut self.wire, close, &message).await?;
+        self.commands = status.commands.clone();
+        Ok(())
     }
 
     /// Send the next page of events. `true`: there are more.
