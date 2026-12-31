@@ -9,8 +9,7 @@
 > An open-source desktop workspace for the multi-agent way of working — your agents,
 > skills, commands, scheduled jobs, and memory in one window, all aware of each other.
 
-<!-- SCREENSHOT: docs/media/hero.png — full app window: Home canvas with a couple of widgets -->
-![Ikenga desktop](docs/media/hero.png)
+![Ikenga's Home page: an agent is waiting for permission to run npm test, with Deny and Allow once, above the pages that came out today](docs/media/hero.png)
 
 ## Why Ikenga?
 
