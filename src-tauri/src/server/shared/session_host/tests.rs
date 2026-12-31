@@ -87,6 +87,17 @@ while IFS= read -r line; do
     *'"model":"refused"'*)
       rid=${line#*ikenga-model-}; rid=${rid%%\"*}
       out '{"type":"control_response","response":{"subtype":"error","request_id":"ikenga-model-'"$rid"'","error":"no such model"}}' ;;
+    *'"subtype":"remote_control","enabled"'*|*'"enabled":true'*'"subtype":"remote_control"'*)
+      rid=${line#*ikenga-}; rid=${rid%%\"*}
+      if [ -e signed-out ]; then
+        out '{"type":"system","subtype":"bridge_state","state":"failed","detail":"Sign in first.","failure_kind":"terminal"}'
+        out '{"type":"control_response","response":{"subtype":"error","request_id":"ikenga-'"$rid"'","error":"Sign in first."}}'
+      else
+        out '{"type":"control_response","response":{"subtype":"success","request_id":"ikenga-'"$rid"'","response":{"session_url":"https://claude.ai/code/s'"$$"'"}}}'
+      fi ;;
+    *'"get_chrome_dialog"'*)
+      rid=${line#*ikenga-}; rid=${rid%%\"*}
+      out '{"type":"control_response","response":{"subtype":"success","request_id":"ikenga-'"$rid"'","response":'"$(cat browser)"'}}' ;;
     *'"type":"control_request"'*) ;;
     *'"behavior":"allow"'*) out "$line"; result false; whole "Did it."; finish ;;
     *'"behavior":"deny"'*) out "$line"; result true; whole "Did not."; finish ;;
@@ -94,6 +105,9 @@ while IFS= read -r line; do
       out '{"type":"user","isReplay":true,"message":{"role":"user","content":"echo of the prompt"}}'
       begin
       case "$line" in
+        *phone*) whole "Hello there."; finish
+          out '{"type":"user","isReplay":true,"uuid":"u-elsewhere","message":{"role":"user","content":"from my phone"}}'
+          begin; whole "Hello phone."; finish ;;
         *hold*) delta "Hello "; while [ ! -e gate ]; do sleep 0.02; done; delta "there."; whole "Hello there."; finish ;;
         *stubborn*) stubborn=1; sleep 300 & echo $! > child; delta "Hello " ;;
         *slow*) delta "Hello " ;;
@@ -115,6 +129,7 @@ done
 "#;
 
 mod ahead;
+mod reach;
 
 struct TestTerminals(Arc<PtyManager>);
 

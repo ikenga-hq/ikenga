@@ -991,6 +991,9 @@ p.tl-more {
 	color: var(--fg-muted);
 	font-size: var(--cv-meta);
 }
+.tl-typed {
+	font-family: var(--font-mono);
+}
 .tl-warn {
 	display: flex;
 	gap: 8px;

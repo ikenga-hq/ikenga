@@ -527,6 +527,16 @@ async fn a_device_that_cannot_approve_cannot_loosen_the_mode() {
     );
     dev.send(json!({"type": "set_mode", "mode": "auto"})).await;
     assert_eq!(dev.until_type("error").await["code"], "forbidden");
+    // Remote Control would let somebody approve on claude.ai, and Chrome is
+    // the person's own browser.
+    for typed in ["/remote-control", "/rc phone", "/chrome"] {
+        let content = json!([{ "type": "text", "text": typed }]);
+        dev.send(json!({ "type": "prompt", "client_id": typed, "content": content }))
+            .await;
+        let refused = dev.until_type("error").await;
+        assert_eq!(refused["code"], "not_from_here", "{typed}");
+        assert_eq!(refused["client_id"], typed);
+    }
 }
 
 /// Nor may it be made the usual from a phone, whatever that may change otherwise.

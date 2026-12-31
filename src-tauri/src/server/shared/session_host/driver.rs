@@ -54,6 +54,28 @@ pub struct StartSpec {
     pub gateway: Option<Gateway>,
     /// Its way to GitHub, when that is connected.
     pub github: Option<GithubPass>,
+    /// With its way into the person's browser.
+    pub chrome: bool,
+}
+
+/// A command that Ikenga has to carry out, because the engine only takes it
+/// typed in its own screen (docs/chat/spec.md §5.8).
+#[derive(Debug, Clone, PartialEq)]
+pub enum OwnCommand {
+    /// Let the person go on from another device, through the engine's maker.
+    RemoteControl { name: Option<String> },
+    /// `None`: the other way round from how it is.
+    Chrome { on: Option<bool> },
+}
+
+/// Whether the engine can use the person's browser.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Browser {
+    Connected,
+    /// It would, but the browser isn't there yet. `link`: what helps.
+    Missing { why: String, link: Option<String> },
+    /// Not here, whatever the person does in the browser.
+    Unavailable { why: String },
 }
 
 /// The engine's own screen, continuing a conversation.
@@ -62,6 +84,7 @@ pub struct TerminalStart<'a> {
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
     pub mode: AcpSessionMode,
+    pub chrome: bool,
     pub resume: &'a str,
     /// `Terminals::claude_settings`, when the engine asked for them.
     pub settings: Option<&'a Path>,
@@ -108,6 +131,11 @@ pub enum DriverEvent {
     },
     /// The engine no longer wants the answer.
     Withdrawn { request_id: String },
+    /// Remote control is on, at this address, or why it isn't.
+    Remote(Result<Option<String>, String>),
+    /// What a person sent from the other device.
+    FromRemote { text: String },
+    Browser(Browser),
     /// A control the engine refused, e.g. an unknown model.
     ControlFailed { what: &'static str, message: String },
     TurnEnded {
@@ -141,6 +169,14 @@ pub(crate) trait Driver: Send + Sync {
     /// What people call it.
     fn name(&self) -> &'static str;
     fn capabilities(&self) -> DriverCaps;
+    /// `message`, when it is a command Ikenga carries out for this engine.
+    fn own_command(&self, _message: &str) -> Option<OwnCommand> {
+        None
+    }
+    /// Whether the person set the engine to use their browser everywhere.
+    fn chrome_by_default(&self, _env: &ChiEnv) -> bool {
+        false
+    }
     fn start<'a>(
         &'a self,
         env: &'a ChiEnv,
@@ -241,6 +277,14 @@ pub trait LiveEngine: Send + Sync {
         Ok(())
     }
     fn set_mode(&self, mode: AcpSessionMode) -> Result<(), String>;
+    /// Answered with [`DriverEvent::Remote`] when `on`.
+    fn set_remote(&self, _on: bool, _name: Option<&str>) -> Result<(), String> {
+        Err("not supported".to_string())
+    }
+    /// Answered with [`DriverEvent::Browser`].
+    fn look_for_browser(&self) -> Result<(), String> {
+        Err("not supported".to_string())
+    }
     /// End the process: politely (close its input, wait) unless `now`.
     /// Returns once it is gone.
     fn stop(&self, now: bool) -> BoxFuture<'_, ()>;

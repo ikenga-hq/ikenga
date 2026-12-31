@@ -516,6 +516,26 @@
 	height: 14px;
 	margin-top: 2px;
 }
+.cvw-foot .cvw-remote {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 0 0 8px;
+	padding: 6px 6px 6px 12px;
+	font-size: var(--cvw-meta);
+	color: var(--fg-muted);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+}
+.cvw-remote > span {
+	flex: 1;
+	min-width: 0;
+}
+.cvw-remote > svg {
+	flex: none;
+	width: 14px;
+	height: 14px;
+}
 .cvw-foot .cvw-skips {
 	display: flex;
 	align-items: center;

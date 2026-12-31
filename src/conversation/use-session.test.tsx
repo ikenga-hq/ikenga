@@ -165,6 +165,44 @@ describe('useSession', () => {
 		expect(view().terminal).toBeNull();
 	});
 
+	it('knows where else it goes, and that a command is no turn', () => {
+		const { view } = open();
+		const reach = {
+			remote_control: { state: 'on', url: 'https://claude.ai/code/s1' },
+			chrome: false,
+		};
+		act(() => socket().say(hello()));
+		expect(view().reach).toBeNull();
+		act(() => view().actions.send('/remote-control', []));
+		const { client_id } = socket().sent.at(-1) as { client_id: string };
+		expect(view().sending).toHaveLength(1);
+		act(() =>
+			socket().say(
+				event(1, { type: 'notice', code: 'command', message: '/remote-control', client_id }),
+				event(2, {
+					type: 'notice',
+					code: 'remote_control',
+					message: 'It is on.',
+					url: 'https://claude.ai/code/s1',
+				}),
+				{
+					type: 'state',
+					controller: 'conversation',
+					session: row(),
+					turn_started_at: null,
+					reach,
+				}
+			)
+		);
+		expect(view().sending).toEqual([]);
+		expect(view().reach).toEqual(reach);
+		expect(view().turns[0].prompt).toBeNull();
+		expect(view().turns[0].items).toMatchObject([
+			{ code: 'command', text: '/remote-control', clientId: client_id },
+			{ code: 'remote_control', url: 'https://claude.ai/code/s1' },
+		]);
+	});
+
 	it('knows an empty conversation from one that is loading', () => {
 		const { view } = open();
 		// What the server says of a log with nothing in it.

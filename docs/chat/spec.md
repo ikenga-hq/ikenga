@@ -370,6 +370,23 @@ Added 2026-12-31 at the owner's request. How much the engine thinks can be chose
 - It is kept in `chi_cache.effort` and checked against `efforts` when it is read, because it ends up on a command line.
 - Each engine keeps its own when another takes over (§5.6).
 
+### 5.8 Remote Control and Chrome
+
+`/remote-control` (or `/rc`) and `/chrome` belong to Claude's own screen. Typed into a Claude that runs as it does here, both answer "isn't available in this environment". An app turns them on in another way, so the host takes these messages itself (`Driver::own_command`, `session_host/session/reach.rs`) and no turn comes of them. Checked on Claude Code 2.1.358.
+
+| Typed | What the host does |
+|---|---|
+| `/remote-control [name]`, `/rc` | Sends the control request `remote_control`, and shows the address Claude answers with, or its reason for refusing. Again: turns it off |
+| `/chrome`, `/chrome on`, `/chrome off` | Starts Claude again with `--chrome`, on the same conversation, and asks `get_chrome_dialog` what is still missing: a claude.ai plan, the extension, or the connection. During a turn it waits for the next one |
+
+- **Remote Control** keeps the process: it isn't parked and doesn't give up its place, because somebody can write from elsewhere at any time. After a crash it is turned on again with the next message. It doesn't outlive Ikenga, a terminal, the archive or a change of engine.
+- **What is written on the other device** comes back from Claude like an echo. Ikenga gives its own messages an id, so one with another id is shown as sent from Remote Control. A request answered there is withdrawn here.
+- **Chrome** is remembered per conversation, in the log. Where nobody said anything, Claude's own "Enabled by default" counts (`claudeInChromeDefaultEnabled` in `~/.claude.json`), as in VS Code. What Claude does in the browser is asked about like any other tool.
+- **Who.** Both need `approve`: one lets requests be answered on claude.ai, the other opens the person's browser. The view gets both in `reach`, which a share isn't told.
+- **Not with a shared key.** Both need the person's own claude.ai sign-in.
+
+**Not proven:** everything after the sign-in check. No account was used, so the shape of a successful `remote_control` answer, messages from the other device and a connected browser are from Claude's own SDK and documentation, not from a recording.
+
 ## 6. Protocol
 
 The path stays `/ws/chat/:id`. The current messages are replaced outright, because the only users are the unused client and `scripts/server/verify-live.ts`; both change in the same pull request. The desktop carries the same messages over a Tauri command and channel: `session_socket_open` (a channel for what the server says), `session_socket_send` and `session_socket_close`. Both ends run one shared implementation, so they can't drift apart.
@@ -379,7 +396,7 @@ The path stays `/ws/chat/:id`. The current messages are replaced outright, becau
 | Message | Fields | Needs |
 |---|---|---|
 | `attach` | `epoch?`, `after_seq` | `sessions` |
-| `prompt` | `client_id`, `content[]` | `dispatch` |
+| `prompt` | `client_id`, `content[]` | `dispatch`; `approve` for `/remote-control` and `/chrome` (§5.8) |
 | `unqueue` | `client_id` | `dispatch` |
 | `release_queue` | | `dispatch` |
 | `prepare` (§4.5) | | `dispatch` |

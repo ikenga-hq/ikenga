@@ -37,6 +37,9 @@ use crate::server::shared::spending::{
     self, Agent, Allowance, Amount, Billing, Cost, Spending, LIMIT_CODE, NOT_COUNTED,
 };
 
+mod reach;
+use reach::Reach;
+
 type Reply<T> = oneshot::Sender<Result<T, HostError>>;
 
 pub(super) enum Command {
@@ -357,6 +360,7 @@ struct Session {
     before_effort: Option<Option<String>>,
     before_mode: Option<String>,
     log_error: Option<String>,
+    reach: Reach,
 }
 
 /// The account of an engine that goes on with what another began: the person's
@@ -425,6 +429,7 @@ pub(super) async fn open(
         turn_started_at: None,
         terminal: None,
         capabilities: capabilities(&shared, &*driver),
+        reach: Default::default(),
     });
     let (status, status_rx) = watch::channel(status);
     let files = SessionFiles::new(&shared.env.cache_dir, &row.id);
@@ -486,6 +491,7 @@ pub(super) async fn open(
         before_effort: None,
         before_mode: None,
         log_error: None,
+        reach: Reach::default(),
         shared,
     };
     session.recover(scan, created).await;
@@ -533,6 +539,7 @@ impl Session {
         self.engine_cost = scan.engine_cost_usd;
         self.not_counted_said = scan.not_counted;
         self.engines = scan.engines;
+        self.reach.chrome = scan.chrome;
         self.established = if self.engines.kept.is_empty() {
             self.log.last_seq() > 0 && scan.open_turn.is_none()
         } else {
@@ -839,6 +846,7 @@ impl Session {
             turn_started_at: self.turn.as_ref().map(|t| t.started_at),
             terminal: self.terminal.as_ref().map(|t| t.info.clone()),
             capabilities: capabilities(&self.shared, &*self.driver),
+            reach: self.reach.status(self.engine.is_some()),
         };
         self.status.send_if_modified(|s| {
             let changed = **s != status;
@@ -923,6 +931,7 @@ impl Session {
         };
         self.record_pid(engine.pid()).await;
         self.engine = Some(engine);
+        self.connect();
         Ok(())
     }
 
@@ -947,6 +956,7 @@ impl Session {
             max_budget_usd: self.budget,
             gateway: self.run.as_ref().map(SharedRun::gateway),
             github: self.github.as_ref().and_then(ServiceRun::pass),
+            chrome: self.with_chrome(),
         };
         let sink = EventSink {
             generation: self.generation,
@@ -1016,6 +1026,7 @@ impl Session {
             Ok(engine) => {
                 self.record_pid(engine.pid()).await;
                 self.engine = Some(engine);
+                self.connect();
                 self.is_idle();
                 if self.row.state == LiveState::Parked {
                     self.row.state = LiveState::Idle;
@@ -1031,6 +1042,11 @@ impl Session {
     }
 
     fn is_idle(&mut self) {
+        if self.reach.remote.is_some() {
+            // Somebody can write from elsewhere at any time, so it stays.
+            self.idle_since = None;
+            return;
+        }
         self.idle_since = Some(Instant::now());
         self.shared.slots.idle(&self.row.id);
     }
@@ -1092,6 +1108,7 @@ impl Session {
     }
 
     async fn park(&mut self) {
+        self.reach.remote = None;
         self.stop_engine(false).await;
         if self.row.state == LiveState::Idle {
             self.row.state = LiveState::Parked;
@@ -1186,7 +1203,8 @@ impl Session {
         renewed |= self.renew_github(agent.as_ref()).await;
         // It can't be told a new amount, or given a new pass, while it runs.
         let there = ahead || self.engine.is_some();
-        let refill = there && (renewed || self.needs_refill(allowance.as_ref()));
+        let refill = there
+            && (renewed || self.needs_refill(allowance.as_ref()) || self.chrome_has_changed());
         if !there || refill || !self.shared.slots.busy(&self.row.id) {
             // Its place was given away: that process must be gone before
             // another one resumes the same conversation.
@@ -1959,11 +1977,13 @@ impl Session {
             None
         };
         let effort = self.effort();
+        let chrome = self.with_chrome();
         let start = TerminalStart {
             cwd: &self.row.cwd,
             model: self.row.model.as_deref(),
             effort: effort.as_deref(),
             mode: self.mode(),
+            chrome,
             resume: external_id,
             settings: settings.as_deref(),
         };
@@ -2156,6 +2176,9 @@ impl Session {
                 tool_call_id,
             } => self.question(request_id, questions, tool_call_id).await,
             DriverEvent::Withdrawn { request_id } => self.withdrawn(&request_id).await,
+            DriverEvent::Remote(is) => self.remote_is(is).await,
+            DriverEvent::FromRemote { text } => self.from_remote(text).await,
+            DriverEvent::Browser(found) => self.browser_is(found).await,
             DriverEvent::ControlFailed { what, message } => match what {
                 "model" => {
                     if let Some(model) = self.before_model.take() {
@@ -2748,6 +2771,7 @@ impl Session {
         };
         self.may_use(&engine, model.as_deref(), account)?;
         // At no point are there two.
+        self.reach = Reach::default();
         self.stop_engine(false).await;
         self.flush();
         let last = self.log.last_seq();
@@ -2967,6 +2991,13 @@ impl Session {
             ));
         }
         self.list().await.map_err(HostError::internal)?;
+        if content.attachments.is_empty() {
+            if let Some(command) = self.driver.own_command(&content.text) {
+                self.own_command(command, &client_id, content.text.trim(), from)
+                    .await?;
+                return Ok(PromptOutcome::Done);
+            }
+        }
         let prompt = QueuedPrompt {
             attachments: self.files.resolve(&content.attachments)?,
             client_id,

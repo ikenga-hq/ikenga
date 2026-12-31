@@ -23,6 +23,12 @@ use serde_json::{json, Value};
 use crate::server::shared::ai_account::Account;
 use crate::server::shared::spending::{LIMIT_CODE, NOT_COUNTED};
 
+/// The notice for a command that Ikenga carried out itself.
+pub const COMMAND: &str = "command";
+/// The notice for the engine's way into the person's browser, turned `on` or
+/// off.
+pub const CHROME: &str = "chrome";
+
 /// One event as logged.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Logged {
@@ -73,6 +79,8 @@ pub struct Scan {
     /// The engine's last reported running total, for the next turn's cost.
     pub engine_cost_usd: Option<f64>,
     pub engines: Engines,
+    /// What the person last said about their browser, if anything.
+    pub chrome: Option<bool>,
 }
 
 /// Who has had the conversation. All of it empty until the first switch
@@ -159,6 +167,8 @@ impl Scan {
                 self.at_limit = false;
             }
             Some("notice") if event["code"] == LIMIT_CODE => self.at_limit = true,
+            Some("notice") if event["code"] == COMMAND => self.client_ids.extend(text("client_id")),
+            Some("notice") if event["code"] == CHROME => self.chrome = event["on"].as_bool(),
             Some("notice") if event["code"] == NOT_COUNTED => {
                 self.not_counted.extend(text("engine"));
             }
