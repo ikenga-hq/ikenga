@@ -167,13 +167,17 @@ async fn chrome_turned_on_during_a_turn_waits_for_the_next() {
     let host = b.host(quick());
     let s = host.create(new_session()).await.unwrap();
     prompt(&s, "a", "hold").await.unwrap();
+    // The message is taken before the new process has got to writing this.
+    assert!(wait_for(|| async { b.lines("starts").len() == 1 }).await);
     prompt(&s, "c", "/chrome").await.unwrap();
     assert_eq!(b.lines("starts").len(), 1);
     std::fs::write(b.work.join("gate"), "").unwrap();
     reaches(&s, LiveState::Idle).await;
     prompt(&s, "b", "hi").await.unwrap();
     says(&s, "chrome_found").await;
-    assert!(b.lines("starts")[1].contains("--chrome"));
+    let starts = b.lines("starts");
+    assert_eq!(starts.len(), 2, "not started again before that");
+    assert!(starts[1].contains("--chrome"));
 }
 
 #[tokio::test]
