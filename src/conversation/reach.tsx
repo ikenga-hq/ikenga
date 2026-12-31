@@ -24,8 +24,8 @@ export function OpenLink({ url, className }: { url: string; className?: string }
 
 const SAYS = {
 	connecting: 'Remote Control is connecting.',
-	on: 'Remote Control is on: this conversation can be continued, and Claude’s requests answered, from claude.ai.',
-	waiting: 'Remote Control is paused. It connects again with your next message.',
+	on: 'Remote Control is on.',
+	waiting: 'Remote Control connects again with your next message.',
 };
 
 export function RemoteControl({ view, connected }: { view: SessionView; connected: boolean }) {
