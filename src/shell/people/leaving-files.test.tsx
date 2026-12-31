@@ -138,8 +138,8 @@ describe('while they are kept', () => {
 
 	it('counts from the ending in the first 30 days, and from now after them', () => {
 		expect(keepOptions(files(), NOW + DAY).map((o) => o.label)).toEqual([
-			`Until ${day(NOW + 30 * DAY, NOW)}`,
-			`Until ${day(NOW + 90 * DAY, NOW)}`,
+			`Until ${day(NOW + 30 * DAY, NOW + DAY)}`,
+			`Until ${day(NOW + 90 * DAY, NOW + DAY)}`,
 			'Until you decide',
 		]);
 		expect(keepOptions(files(OVER), NOW)[0]).toMatchObject({
