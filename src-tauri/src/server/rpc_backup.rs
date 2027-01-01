@@ -748,7 +748,7 @@ mod tests {
         // hold whatever people and engines put there.
         let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64);
         let zip = zip::ZipArchive::new(std::io::Cursor::new(bytes.unwrap())).unwrap();
-        let mut names: Vec<_> = zip.file_names().collect();
+        let mut names: Vec<_> = zip.file_names().map(Result::unwrap).collect();
         names.sort_unstable();
         assert_eq!(names, ["app.db", "installed-pkgs.json", "manifest.json"]);
 

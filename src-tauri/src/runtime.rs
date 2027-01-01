@@ -655,7 +655,14 @@ where
         if !entry.is_file() {
             continue;
         }
-        let name = entry.name().to_string();
+        let name = match entry.name() {
+            Ok(n) => n.into_owned(),
+            Err(e) => {
+                let msg = format!("read zip entry {i}: {e}");
+                on_progress(BunFetchProgress::Error { msg: msg.clone() });
+                return Err(msg);
+            }
+        };
         let tail = name.rsplit('/').next().unwrap_or(&name);
         if tail == BUN_BIN_NAME {
             let mut out = match std::fs::File::create(&bin) {

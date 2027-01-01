@@ -146,7 +146,7 @@ tokio-cron-scheduler = "0.13"
 # Backup/restore: zip-archive read+write. Defaults are fine — we use Stored
 # (no compression) for app.db since SQLite content is incompressible enough
 # that the CPU cost isn't worth it, and Deflate for manifest.json.
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 # Backup secrets (phase 2): age passphrase encryption for the kv blob inside
 # .ikbak. armor disabled — bundle is binary already.
 age = { version = "0.10", default-features = false }
