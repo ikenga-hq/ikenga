@@ -855,8 +855,11 @@ mod tests {
             json!({ "bytesBase64": b64, "dryRun": false }),
         )
         .await;
+        // zip 9 stops as soon as an entry outgrows its declared size; our own
+        // cap is behind it.
         assert!(
-            e.contains("decompressed size exceeds maximum"),
+            e.contains("larger than its declared uncompressed size")
+                || e.contains("decompressed size exceeds maximum"),
             "expected zip bomb refusal, got: {e}"
         );
     }
