@@ -1,5 +1,12 @@
 # ikenga-desktop
 
+## 0.47.1
+
+### Patch Changes
+
+- 182c413: The libraries that clean Word previews and check settings are up to date, with fixes from their makers.
+- 8600278: The libraries behind backups and encrypted connections are up to date, with fixes from their makers.
+
 ## 0.47.0
 
 ### Minor Changes
