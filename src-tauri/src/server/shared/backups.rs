@@ -637,7 +637,10 @@ pub fn validate_backup_zip(
         let mut entry = archive
             .by_index(i)
             .map_err(|e| format!("zip entry {i}: {e}"))?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| format!("zip entry {i}: {e}"))?
+            .into_owned();
 
         // 1. Duplicate entry check
         if !seen_entries.insert(name.clone()) {
@@ -741,7 +744,7 @@ pub fn extract_app_db(zip_path: &Path, dest: &Path, max: u64) -> Result<(), Stri
 fn archived(zip_path: &Path, name: &str, limit: u64) -> Result<Option<Vec<u8>>, String> {
     let file = fs::File::open(zip_path).map_err(|e| format!("open zip: {e}"))?;
     let archive = zip::ZipArchive::new(file).map_err(|e| format!("read zip: {e}"))?;
-    let there = archive.file_names().any(|n| n == name);
+    let there = archive.index_for_name(name).is_some();
     drop(archive);
     there
         .then(|| read_zip_bytes_limited(zip_path, name, limit))
